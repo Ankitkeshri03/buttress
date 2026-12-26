@@ -76,3 +76,82 @@ AI coding assistants and LLMs may be used when contributing to Buttress, provide
 2. Add focused unit/integration tests for bug fixes and new capabilities.
 3. Ensure `ruff`, `mypy`, and `pytest` pass cleanly and update `CHANGELOG.md` where applicable.
 4. Fill out the PR body template in full and link any related GitHub issue (`Fixes #<id>`).
+
+---
+
+## Winter of Code Social (WOCS) 2026
+
+Buttress is participating in **Winter of Code Social (WOCS) 2026** and welcomes registered contributors.
+
+- **Registration:** https://woc.codesocial.tech
+- **Leaderboard:** https://woc.codesocial.tech/leaderboard
+
+Each subsection below notes whether a guideline is an **official WOCS requirement** or a **Buttress-specific workflow rule**.
+
+### Finding an Issue
+
+*Buttress workflow:*
+
+- Browse open issues labelled `wocs` on GitHub.
+- Choose an issue matching your experience.
+- Comment on the issue to request assignment.
+- Wait for maintainer or mentor approval before starting.
+- Avoid working on already assigned issues without permission.
+
+### Difficulty Levels and Points
+
+*Official WOCS requirement:*
+
+| Label | Difficulty | Points |
+| --- | --- | --- |
+| `level 1` | Beginner | 2 |
+| `level 2` | Intermediate | 5 |
+| `level 3` | Advanced | 11 |
+
+Difficulty levels are assigned by project admins or mentors based on the actual contribution. Contributors cannot independently decide their final level.
+
+### Contribution Workflow
+
+*Buttress workflow (incorporating official WOCS steps):*
+
+Follow [Development Setup](#development-setup) to prepare your local environment before implementing changes.
+
+1. Register for WOCS at https://woc.codesocial.tech.
+2. Find an available labelled issue (`wocs`).
+3. Comment on the issue to request assignment.
+4. Wait for maintainer or mentor approval.
+5. Fork the repository and create a descriptive branch from `main`.
+6. Implement the changes and relevant tests.
+7. Follow the existing [Verification & Quality Standards](#verification--quality-standards).
+8. Open a pull request using [`.github/pull_request_template.md`](.github/pull_request_template.md) (see [Pull Request Process](#pull-request-process)).
+9. Link the issue using `Fixes #<issue-number>`.
+10. Address maintainer review feedback.
+11. Wait for approval and merge.
+
+### PR Labels and Points
+
+*Official WOCS requirement:*
+
+- Contributors must be registered for WOCS.
+- Every eligible PR requires the `wocs` label.
+- Every eligible PR requires exactly one of: `level 1`, `level 2`, or `level 3`.
+- Project admins or mentors assign the final level.
+- Labels must be applied before merging.
+- Issue labels do not automatically transfer to PRs.
+- Only eligible merged PRs count toward points.
+- Difficulty levels cannot be changed after merging according to WOCS rules.
+
+### AI Usage
+
+*Buttress policy:*
+
+WOCS contributors must follow the same [AI-Assisted Contribution Rules](#ai-assisted-contribution-rules) as every other Buttress contributor.
+
+### Communication
+
+*Buttress workflow:*
+
+- Use GitHub issues for implementation discussions.
+- Use the official Buttress project forum on the Code Social Discord for WOCS questions and coordination.
+- Keep discussions public where practical.
+- Avoid unnecessary or duplicate issues and PRs.
