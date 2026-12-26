@@ -826,3 +826,124 @@ class TestBrowserAuditAndInteractionMatrix:
         assert page_errors == []
 
         context.close()
+
+    def test_14_contract_builder_advanced_layers_round_trip(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        """Verify advanced layers controls create, reload, validate, clear, and persist."""
+        _, url, root = audit_project
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.goto(f"{url}#contracts", wait_until="networkidle")
+
+        page.click("#btn-toggle-new-contract")
+        page.wait_for_selector("#new-contract-panel", state="visible")
+        page.fill("#contract-name", "AdvancedLayersE2E")
+        page.select_option("#contract-type", "layers")
+        page.fill("#contract-desc", "Advanced layering from the Contract Builder")
+        page.fill("#rule-layers", "web\nservices, workers\ndomain")
+        page.fill("#rule-containers", "ecommerce")
+        page.locator("#contract-advanced-fields summary").click()
+        page.locator(".optional-layer-option[value='web']").check()
+        page.fill("#rule-exhaustive-ignores", "legacy\necommerce.generated.*")
+
+        page.click("#btn-add-dimension")
+        first_dimension = page.locator(".dimension-group").nth(0)
+        first_dimension.locator(".dimension-name").fill("technical")
+        first_dimension.locator(".dimension-layers").fill("web\nservices, workers\ndomain")
+        first_dimension.locator(".dimension-containers").fill("ecommerce")
+        first_dimension.locator(".dimension-optional-layer-option[value='web']").check()
+        first_dimension.locator(".dimension-exhaustive-ignores").fill("legacy")
+        first_dimension.locator(".dimension-closed").check()
+        first_dimension.locator(".dimension-exhaustive").check()
+
+        page.click("#btn-add-dimension")
+        second_dimension = page.locator(".dimension-group").nth(1)
+        second_dimension.locator(".dimension-name").fill("domain")
+        second_dimension.locator(".dimension-layers").fill("billing\nidentity")
+
+        page.fill("#rule-ignore-imports", "ecommerce.legacy -> ecommerce.models")
+        page.select_option("#rule-unmatched-ignore-severity", "hint")
+        page.click("#create-contract-form button[type='submit']")
+        page.wait_for_selector("#new-contract-panel", state="hidden")
+        assert "AdvancedLayersE2E" in page.locator("#contracts-list").inner_text()
+
+        def saved_contract() -> dict[str, object]:
+            try:
+                import tomllib
+            except ModuleNotFoundError:
+                import tomli as tomllib  # type: ignore[no-redef]
+
+            data = tomllib.loads((root / "buttress.toml").read_text(encoding="utf-8"))
+            return next(c for c in data["contracts"] if c["name"] == "AdvancedLayersE2E")
+
+        saved = saved_contract()
+        assert saved["layers"] == ["web", ["services", "workers"], "domain"]
+        assert saved["optional_layers"] == ["web"]
+        assert saved["exhaustive_ignores"] == ["legacy", "ecommerce.generated.*"]
+        assert saved["dimensions"] == [
+            {
+                "name": "technical",
+                "layers": ["web", ["services", "workers"], "domain"],
+                "containers": ["ecommerce"],
+                "optional_layers": ["web"],
+                "exhaustive": True,
+                "exhaustive_ignores": ["legacy"],
+                "closed": True,
+            },
+            {"name": "domain", "layers": ["billing", "identity"]},
+        ]
+        assert saved["ignore_imports"] == ["ecommerce.legacy -> ecommerce.models"]
+        assert saved["unmatched_ignore_severity"] == "hint"
+
+        page.reload(wait_until="networkidle")
+        page.locator(".btn-edit-c[data-name='AdvancedLayersE2E']").click()
+        page.wait_for_selector("#new-contract-panel", state="visible")
+        assert page.locator("#contract-advanced-fields").get_attribute("open") is not None
+        assert page.locator(".dimension-group").count() == 2
+        assert page.locator(".dimension-group").nth(0).locator(".dimension-name").input_value() == "technical"
+        assert page.locator(".optional-layer-option[value='web']").is_checked()
+        assert page.locator("#rule-ignore-imports").input_value() == "ecommerce.legacy -> ecommerce.models"
+        assert page.locator("#rule-unmatched-ignore-severity").input_value() == "hint"
+
+        # Invalid dimension layers are rejected inline and do not reach disk.
+        page.locator(".dimension-group").nth(0).locator(".dimension-layers").fill("web")
+        page.click("#create-contract-form button[type='submit']")
+        page.wait_for_selector("#contract-form-error", state="visible")
+        assert "at least 2 layers" in page.locator("#contract-form-error").inner_text()
+        assert page.locator("#new-contract-panel").is_visible()
+        assert saved_contract()["dimensions"] == saved["dimensions"]
+
+        # Restore, then clear every advanced option and save the plain contract.
+        page.locator(".dimension-group").nth(0).locator(".dimension-layers").fill(
+            "web\nservices, workers\ndomain"
+        )
+        page.locator(".optional-layer-option[value='web']").uncheck()
+        page.fill("#rule-exhaustive-ignores", "")
+        page.fill("#rule-ignore-imports", "")
+        page.select_option("#rule-unmatched-ignore-severity", "warning")
+        while page.locator(".dimension-group").count():
+            page.locator(".dimension-group").nth(0).locator(".btn-remove-dimension").click()
+        page.click("#create-contract-form button[type='submit']")
+        page.wait_for_selector("#new-contract-panel", state="hidden")
+
+        cleared = saved_contract()
+        assert cleared["layers"] == ["web", ["services", "workers"], "domain"]
+        for field in (
+            "optional_layers",
+            "exhaustive_ignores",
+            "dimensions",
+            "ignore_imports",
+            "unmatched_ignore_severity",
+        ):
+            assert field not in cleared
+
+        page.locator(".btn-del-c[data-name='AdvancedLayersE2E']").click()
+        page.wait_for_selector("#confirm-modal-backdrop", state="visible")
+        page.locator("#confirm-modal-accept").click()
+        page.wait_for_timeout(350)
+        assert "AdvancedLayersE2E" not in page.locator("#contracts-list").inner_text()
+        assert page_errors == []
+        context.close()

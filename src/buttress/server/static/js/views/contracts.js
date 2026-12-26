@@ -15,6 +15,399 @@ const BUILTIN_TYPES = new Set([
   "public_interface",
 ]);
 
+
+const IGNORE_IMPORT_TYPES = new Set([
+  "layers",
+  "forbidden",
+  "independence",
+  "protected",
+  "acyclic_siblings",
+  "custom",
+  "declarative",
+]);
+
+function stringList(value) {
+  return Array.isArray(value) ? value.map((item) => String(item)) : [];
+}
+
+function parseEntryList(rawValue, label, { comma = true } = {}) {
+  const raw = String(rawValue || "");
+  if (!raw.trim()) return [];
+  const segments = raw.split(comma ? /[\n,]/ : /\n/);
+  while (segments.length && !segments[segments.length - 1].trim()) segments.pop();
+  const values = segments.map((segment) => segment.trim());
+  if (values.some((value) => !value)) {
+    throw new Error(`${label} must not contain empty entries.`);
+  }
+  if (new Set(values).size !== values.length) {
+    throw new Error(`${label} must not contain duplicate entries.`);
+  }
+  return values;
+}
+
+function flattenLayerNames(layers) {
+  return (layers || []).flatMap((layer) => (Array.isArray(layer) ? layer : [layer])).map(String);
+}
+
+function formatLayerSequence(layers) {
+  return (layers || []).map((layer) => (Array.isArray(layer) ? layer.join(", ") : String(layer))).join("\n");
+}
+
+function parseLayerSequence(rawValue, label) {
+  const raw = String(rawValue || "");
+  if (!raw.trim()) return [];
+  const lines = raw.split("\n");
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.map((line) => {
+    const siblings = line.split(",").map((name) => name.trim());
+    if (!line.trim() || siblings.some((name) => !name)) {
+      throw new Error(`${label} must not contain empty layer entries.`);
+    }
+    return siblings.length === 1 ? siblings[0] : siblings;
+  });
+}
+
+function validateLayerSequence(layers, label) {
+  if (!Array.isArray(layers) || layers.length < 2) {
+    throw new Error(`${label} must define at least 2 layers.`);
+  }
+  const names = flattenLayerNames(layers);
+  if (names.some((name) => !name.trim())) {
+    throw new Error(`${label} must not contain empty layer entries.`);
+  }
+  if (new Set(names).size !== names.length) {
+    throw new Error(`${label} must not contain duplicate layer names.`);
+  }
+}
+
+function optionalLayerCheckboxesHtml(className, layerNames, selectedValues) {
+  const selected = new Set(selectedValues || []);
+  const names = [...new Set([...(layerNames || []), ...selected])];
+  if (!names.length) {
+    return `<div class="text-muted" style="font-size:12px;">Define layers first to choose optional layers.</div>`;
+  }
+  return names
+    .map(
+      (name) => `
+        <label style="display:flex; align-items:center; gap:6px; font-size:12px;">
+          <input class="${className}" type="checkbox" value="${escapeHtml(name)}" ${selected.has(name) ? "checked" : ""}>
+          <span class="mono">${escapeHtml(name)}</span>
+        </label>`
+    )
+    .join("");
+}
+
+function refreshOptionalLayerCheckboxes(container, className, layerNames) {
+  if (!container) return;
+  const selected = [...container.querySelectorAll(`.${className}:checked`)].map((input) => input.value);
+  container.innerHTML = optionalLayerCheckboxesHtml(className, layerNames, selected);
+}
+
+function normalizeDimensionGroups(existing) {
+  const dimensions = existing?.dimensions;
+  if (Array.isArray(dimensions)) {
+    return {
+      form: "list",
+      groups: dimensions.map((dimension) => {
+        const item = dimension && typeof dimension === "object" ? dimension : {};
+        const { name, layers, containers, optional_layers, exhaustive, exhaustive_ignores, closed, ...extra } = item;
+        return {
+          name: String(name || ""),
+          layers: Array.isArray(layers) ? layers : [],
+          containers: stringList(containers),
+          optional_layers: stringList(optional_layers),
+          exhaustive: Boolean(exhaustive),
+          exhaustive_ignores: stringList(exhaustive_ignores),
+          closed: Boolean(closed),
+          extra,
+        };
+      }),
+    };
+  }
+  if (dimensions && typeof dimensions === "object") {
+    return {
+      form: "dict",
+      groups: Object.entries(dimensions).map(([name, value]) => {
+        if (value && typeof value === "object" && !Array.isArray(value)) {
+          const { layers, containers, optional_layers, exhaustive, exhaustive_ignores, closed, ...extra } = value;
+          return {
+            name,
+            layers: Array.isArray(layers) ? layers : [],
+            containers: stringList(containers),
+            optional_layers: stringList(optional_layers),
+            exhaustive: Boolean(exhaustive),
+            exhaustive_ignores: stringList(exhaustive_ignores),
+            closed: Boolean(closed),
+            extra,
+          };
+        }
+        return {
+          name,
+          layers: Array.isArray(value) ? value : [],
+          containers: [],
+          optional_layers: [],
+          exhaustive: false,
+          exhaustive_ignores: [],
+          closed: false,
+          extra: {},
+        };
+      }),
+    };
+  }
+  return { form: "list", groups: [] };
+}
+
+function dimensionGroupHtml(group = {}) {
+  const layers = Array.isArray(group.layers) ? group.layers : [];
+  return `
+    <fieldset class="dimension-group panel-surface panel-body" data-extra="${escapeHtml(JSON.stringify(group.extra || {}))}" style="display:flex; flex-direction:column; gap:8px; margin:0;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <label style="display:block; font-size:11px; font-weight:600; color:var(--text-muted);">Dimension Name</label>
+        <button class="btn btn-secondary btn-sm btn-remove-dimension" type="button">Remove Dimension</button>
+      </div>
+      <input class="input mono dimension-name" style="width:100%;" value="${escapeHtml(group.name || "")}" placeholder="e.g. technical">
+      <label style="display:block; font-size:11px; font-weight:600; color:var(--text-muted);">Dimension Layers (one tier per line, comma-separated siblings share a tier)</label>
+      <textarea class="textarea mono dimension-layers" placeholder="web&#10;services, workers&#10;domain">${escapeHtml(formatLayerSequence(layers))}</textarea>
+      <label style="display:block; font-size:11px; font-weight:600; color:var(--text-muted);">Dimension Containers</label>
+      <input class="input mono dimension-containers" style="width:100%;" value="${escapeHtml((group.containers || []).join(", "))}" placeholder="Container packages (comma-separated)">
+      <div>
+        <div style="font-size:11px; font-weight:600; color:var(--text-muted); margin-bottom:4px;">Dimension Optional Layers</div>
+        <div class="dimension-optional-layers" style="display:flex; flex-wrap:wrap; gap:8px 16px;">
+          ${optionalLayerCheckboxesHtml("dimension-optional-layer-option", flattenLayerNames(layers), group.optional_layers || [])}
+        </div>
+      </div>
+      <label style="display:block; font-size:11px; font-weight:600; color:var(--text-muted);">Dimension Exhaustive Ignores</label>
+      <textarea class="textarea mono dimension-exhaustive-ignores" placeholder="legacy&#10;app.generated.*">${escapeHtml((group.exhaustive_ignores || []).join("\n"))}</textarea>
+      <div style="display:flex; gap:16px;">
+        <label style="display:flex; align-items:center; gap:6px; font-size:12px;"><input class="dimension-closed" type="checkbox" ${group.closed ? "checked" : ""}> Strict Closed Layers</label>
+        <label style="display:flex; align-items:center; gap:6px; font-size:12px;"><input class="dimension-exhaustive" type="checkbox" ${group.exhaustive ? "checked" : ""}> Exhaustive</label>
+      </div>
+    </fieldset>
+  `;
+}
+
+function advancedFieldsHtml(type, existing = {}) {
+  const sections = [];
+  if (type === "layers") {
+    const { form, groups } = normalizeDimensionGroups(existing);
+    sections.push(`
+      <div>
+        <div style="font-size:11px; font-weight:600; color:var(--text-muted); margin-bottom:4px;">Optional Layers</div>
+        <div id="rule-optional-layers" style="display:flex; flex-wrap:wrap; gap:8px 16px;">
+          ${optionalLayerCheckboxesHtml("optional-layer-option", flattenLayerNames(existing.layers || []), stringList(existing.optional_layers))}
+        </div>
+      </div>
+      <div>
+        <label for="rule-exhaustive-ignores" style="display:block; font-size:11px; font-weight:600; color:var(--text-muted); margin-bottom:4px;">Exhaustive Ignores</label>
+        <textarea id="rule-exhaustive-ignores" class="textarea mono" placeholder="legacy&#10;app.generated.*">${escapeHtml(stringList(existing.exhaustive_ignores).join("\n"))}</textarea>
+      </div>
+      <div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+          <span style="font-size:11px; font-weight:600; color:var(--text-muted);">Multi-Dimensional Layers</span>
+          <button id="btn-add-dimension" class="btn btn-secondary btn-sm" type="button">Add Dimension</button>
+        </div>
+        <div id="rule-dimensions" data-form="${form}" style="display:flex; flex-direction:column; gap:10px;">
+          ${groups.map((group) => dimensionGroupHtml(group)).join("")}
+        </div>
+      </div>
+    `);
+  }
+  if (IGNORE_IMPORT_TYPES.has(type)) {
+    const unmatchedSeverity = String(existing.unmatched_ignore_severity || "warning").toLowerCase();
+    sections.push(`
+      <div>
+        <label for="rule-ignore-imports" style="display:block; font-size:11px; font-weight:600; color:var(--text-muted); margin-bottom:4px;">Ignore Imports</label>
+        <textarea id="rule-ignore-imports" class="textarea mono" placeholder="app.legacy -&gt; app.db&#10;app.generated.*">${escapeHtml(stringList(existing.ignore_imports).join("\n"))}</textarea>
+      </div>
+      <div>
+        <label for="rule-unmatched-ignore-severity" style="display:block; font-size:11px; font-weight:600; color:var(--text-muted); margin-bottom:4px;">Unmatched Ignore Severity</label>
+        <select id="rule-unmatched-ignore-severity" class="select" style="width:100%;">
+          ${["error", "warning", "info", "hint"].map((severity) => `<option value="${severity}" ${unmatchedSeverity === severity ? "selected" : ""}>${severity[0].toUpperCase()}${severity.slice(1)}</option>`).join("")}
+        </select>
+      </div>
+    `);
+  }
+  if (!sections.length) return "";
+  const hasAdvancedValues = Boolean(
+    existing.dimensions ||
+      stringList(existing.optional_layers).length ||
+      stringList(existing.exhaustive_ignores).length ||
+      stringList(existing.ignore_imports).length ||
+      (existing.unmatched_ignore_severity && existing.unmatched_ignore_severity !== "warning")
+  );
+  return `
+    <details id="contract-advanced-fields" class="panel-surface panel-body" ${hasAdvancedValues ? "open" : ""}>
+      <summary style="cursor:pointer; font-size:12px; font-weight:600;">Advanced / Multi-Dimensional</summary>
+      <div style="display:flex; flex-direction:column; gap:12px; margin-top:12px;">${sections.join("")}</div>
+    </details>
+  `;
+}
+
+function validatePatternEntries(values, label) {
+  if (values.some((value) => /\s/.test(value))) {
+    throw new Error(`${label} entries must not contain spaces.`);
+  }
+}
+
+function collectDimensions() {
+  const container = document.getElementById("rule-dimensions");
+  if (!container) return undefined;
+  const groupElements = [...container.querySelectorAll(".dimension-group")];
+  if (!groupElements.length) return undefined;
+  const names = new Set();
+  const groups = groupElements.map((groupElement, index) => {
+    const name = groupElement.querySelector(".dimension-name")?.value.trim() || "";
+    if (!name) throw new Error(`Dimension ${index + 1} must have a non-empty name.`);
+    if (names.has(name)) throw new Error(`Dimension names must be unique: ${name}.`);
+    names.add(name);
+    const layers = parseLayerSequence(
+      groupElement.querySelector(".dimension-layers")?.value || "",
+      `Dimension '${name}' layers`
+    );
+    validateLayerSequence(layers, `Dimension '${name}'`);
+    const containers = parseEntryList(
+      groupElement.querySelector(".dimension-containers")?.value || "",
+      `Dimension '${name}' containers`
+    );
+    const optionalLayers = [...groupElement.querySelectorAll(".dimension-optional-layer-option:checked")].map(
+      (input) => input.value
+    );
+    const exhaustiveIgnores = parseEntryList(
+      groupElement.querySelector(".dimension-exhaustive-ignores")?.value || "",
+      `Dimension '${name}' exhaustive ignores`
+    );
+    validatePatternEntries(exhaustiveIgnores, `Dimension '${name}' exhaustive ignores`);
+    let extra = {};
+    try {
+      extra = JSON.parse(groupElement.getAttribute("data-extra") || "{}");
+    } catch (_err) {
+      extra = {};
+    }
+    return {
+      name,
+      layers,
+      containers,
+      optional_layers: optionalLayers,
+      exhaustive: groupElement.querySelector(".dimension-exhaustive")?.checked || false,
+      exhaustive_ignores: exhaustiveIgnores,
+      closed: groupElement.querySelector(".dimension-closed")?.checked || false,
+      extra: extra && typeof extra === "object" && !Array.isArray(extra) ? extra : {},
+    };
+  });
+
+  const dimensionPayload = (group, includeName) => {
+    const payload = { ...group.extra };
+    if (includeName) payload.name = group.name;
+    payload.layers = group.layers;
+    if (group.containers.length) payload.containers = group.containers;
+    else delete payload.containers;
+    if (group.optional_layers.length) payload.optional_layers = group.optional_layers;
+    else delete payload.optional_layers;
+    if (group.exhaustive) payload.exhaustive = true;
+    else delete payload.exhaustive;
+    if (group.exhaustive_ignores.length) payload.exhaustive_ignores = group.exhaustive_ignores;
+    else delete payload.exhaustive_ignores;
+    if (group.closed) payload.closed = true;
+    else delete payload.closed;
+    return payload;
+  };
+
+  if (container.getAttribute("data-form") === "dict") {
+    return Object.fromEntries(
+      groups.map((group) => {
+        const payload = dimensionPayload(group, false);
+        const hasOptions = Object.keys(payload).some((key) => key !== "layers");
+        return [group.name, hasOptions ? payload : group.layers];
+      })
+    );
+  }
+  return groups.map((group) => dimensionPayload(group, true));
+}
+
+function collectAdvancedFields(type) {
+  const result = {};
+  if (IGNORE_IMPORT_TYPES.has(type)) {
+    const ignoreImports = parseEntryList(
+      document.getElementById("rule-ignore-imports")?.value || "",
+      "Ignore imports",
+      { comma: false }
+    );
+    const ignorePattern = /^[^\s]+(?:\s*->\s*[^\s]+)?$/;
+    if (ignoreImports.some((entry) => !ignorePattern.test(entry))) {
+      throw new Error("Ignore imports entries must use 'source -> target' or a single module pattern.");
+    }
+    result.ignore_imports = ignoreImports.length ? ignoreImports : undefined;
+    const unmatchedSeverity = document.getElementById("rule-unmatched-ignore-severity")?.value || "warning";
+    result.unmatched_ignore_severity = unmatchedSeverity === "warning" ? undefined : unmatchedSeverity;
+  }
+
+  if (type === "layers") {
+    const dimensions = collectDimensions();
+    const layers = parseLayerSequence(document.getElementById("rule-layers")?.value || "", "Layers");
+    if (dimensions && !layers.length) {
+      result.layers = undefined;
+    } else {
+      validateLayerSequence(layers, "Layers contract");
+      result.layers = layers;
+    }
+    const containers = parseEntryList(document.getElementById("rule-containers")?.value || "", "Containers");
+    result.containers = containers.length ? containers : undefined;
+    result.closed = document.getElementById("rule-closed")?.checked ? true : undefined;
+    result.exhaustive = document.getElementById("rule-exhaustive")?.checked ? true : undefined;
+    const optionalLayers = [...document.querySelectorAll(".optional-layer-option:checked")].map((input) => input.value);
+    result.optional_layers = optionalLayers.length ? optionalLayers : undefined;
+    const exhaustiveIgnores = parseEntryList(
+      document.getElementById("rule-exhaustive-ignores")?.value || "",
+      "Exhaustive ignores"
+    );
+    validatePatternEntries(exhaustiveIgnores, "Exhaustive ignores");
+    result.exhaustive_ignores = exhaustiveIgnores.length ? exhaustiveIgnores : undefined;
+    result.dimensions = dimensions;
+  }
+  return result;
+}
+
+function bindAdvancedFields(type) {
+  if (type !== "layers") return;
+  const bindDimensionGroup = (groupElement) => {
+    groupElement.querySelector(".btn-remove-dimension")?.addEventListener("click", () => groupElement.remove());
+    groupElement.querySelector(".dimension-layers")?.addEventListener("input", (event) => {
+      let layerNames = [];
+      try {
+        layerNames = flattenLayerNames(parseLayerSequence(event.target.value, "Dimension layers"));
+      } catch (_err) {
+        layerNames = [];
+      }
+      refreshOptionalLayerCheckboxes(
+        groupElement.querySelector(".dimension-optional-layers"),
+        "dimension-optional-layer-option",
+        layerNames
+      );
+    });
+  };
+  document.querySelectorAll(".dimension-group").forEach(bindDimensionGroup);
+  document.getElementById("btn-add-dimension")?.addEventListener("click", () => {
+    const container = document.getElementById("rule-dimensions");
+    if (!container) return;
+    container.insertAdjacentHTML("beforeend", dimensionGroupHtml());
+    bindDimensionGroup(container.lastElementChild);
+    container.lastElementChild?.querySelector(".dimension-name")?.focus();
+  });
+  document.getElementById("rule-layers")?.addEventListener("input", (event) => {
+    let layerNames = [];
+    try {
+      layerNames = flattenLayerNames(parseLayerSequence(event.target.value, "Layers"));
+    } catch (_err) {
+      layerNames = [];
+    }
+    refreshOptionalLayerCheckboxes(
+      document.getElementById("rule-optional-layers"),
+      "optional-layer-option",
+      layerNames
+    );
+  });
+}
+
 function summarizeContract(c) {
   if (c.type === "custom" || c.type === "declarative") {
     const cap = c.capability || "forbidden_dependencies";
@@ -110,6 +503,8 @@ export async function renderContracts(container, { isStale, onCleanup }) {
 
         <div id="dynamic-rule-fields" class="panel-surface panel-body"></div>
 
+        <div id="contract-form-error" class="text-err" role="alert" style="display:none; font-size:12px;"></div>
+
         <div style="display:flex; justify-content:flex-end; gap:8px;">
           <button id="btn-cancel-contract-bottom" class="btn btn-secondary btn-sm" type="button">Cancel</button>
           <button id="btn-save-contract" class="btn btn-primary btn-sm" type="submit">Save to buttress.toml</button>
@@ -203,6 +598,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
             </select>
           </div>
           <div id="custom-capability-subform"></div>
+          ${advancedFieldsHtml(type, existing)}
         </div>
       `;
 
@@ -286,6 +682,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
 
       renderSub(cap);
       document.getElementById("rule-custom-capability")?.addEventListener("change", (e) => renderSub(e.target.value));
+      bindAdvancedFields(type);
       return;
     }
 
@@ -298,27 +695,36 @@ export async function renderContracts(container, { isStale, onCleanup }) {
             <label style="display:flex; align-items:center; gap:6px; font-size:12px;"><input id="rule-indirect" type="checkbox" ${existing.allow_indirect ? "checked" : ""}> Allow Indirect</label>
             <label style="display:flex; align-items:center; gap:6px; font-size:12px;"><input id="rule-as-packages" type="checkbox" ${existing.as_packages !== false ? "checked" : ""}> As Packages</label>
           </div>
+          ${advancedFieldsHtml(type, existing)}
         </div>
       `;
     } else if (type === "layers") {
-      const lVal = (existing.layers || []).map((l) => (Array.isArray(l) ? l.join(", ") : l)).join("\n");
+      const lVal = formatLayerSequence(existing.layers || []);
       dynamicFields.innerHTML = `
         <div style="display:flex; flex-direction:column; gap:8px;">
-          <textarea id="rule-layers" class="textarea mono" placeholder="web&#10;services&#10;domain">${escapeHtml(lVal)}</textarea>
+          <label for="rule-layers" style="display:block; font-size:11px; font-weight:600; color:var(--text-muted);">Layers (one tier per line, comma-separated siblings share a tier; leave empty for dimensions only)</label>
+          <textarea id="rule-layers" class="textarea mono" placeholder="web&#10;services, workers&#10;domain">${escapeHtml(lVal)}</textarea>
           <input id="rule-containers" class="input mono" value="${escapeHtml((existing.containers || []).join(", "))}" placeholder="Container packages (comma-separated)">
           <div style="display:flex; gap:16px;">
             <label style="display:flex; align-items:center; gap:6px; font-size:12px;"><input id="rule-closed" type="checkbox" ${existing.closed ? "checked" : ""}> Strict Closed Layers</label>
             <label style="display:flex; align-items:center; gap:6px; font-size:12px;"><input id="rule-exhaustive" type="checkbox" ${existing.exhaustive ? "checked" : ""}> Exhaustive</label>
           </div>
+          ${advancedFieldsHtml(type, existing)}
         </div>
       `;
     } else if (type === "independence") {
-      dynamicFields.innerHTML = `<input id="rule-independent-mods" class="input mono" style="width:100%;" value="${escapeHtml((existing.modules || []).join(", "))}" placeholder="Independent modules (comma-separated)">`;
+      dynamicFields.innerHTML = `
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <input id="rule-independent-mods" class="input mono" style="width:100%;" value="${escapeHtml((existing.modules || []).join(", "))}" placeholder="Independent modules (comma-separated)">
+          ${advancedFieldsHtml(type, existing)}
+        </div>
+      `;
     } else if (type === "protected") {
       dynamicFields.innerHTML = `
         <div style="display:flex; flex-direction:column; gap:8px;">
           <input id="rule-protected-pkgs" class="input mono" value="${escapeHtml((existing.packages || []).join(", "))}" placeholder="Protected packages">
           <input id="rule-allowed-importers" class="input mono" value="${escapeHtml((existing.allowed_importers || []).join(", "))}" placeholder="Allowed importers">
+          ${advancedFieldsHtml(type, existing)}
         </div>
       `;
     } else if (type === "acyclic_siblings") {
@@ -326,6 +732,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
         <div style="display:flex; flex-direction:column; gap:8px;">
           <input id="rule-parent-pkg" class="input mono" value="${escapeHtml(existing.parent_package || "")}" placeholder="Parent package root">
           <label style="display:flex; align-items:center; gap:6px; font-size:12px;"><input id="rule-recursive" type="checkbox" ${existing.recursive !== false ? "checked" : ""}> Recursive</label>
+          ${advancedFieldsHtml(type, existing)}
         </div>
       `;
     } else if (type === "public_interface") {
@@ -356,6 +763,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
         </div>
       `;
     }
+    bindAdvancedFields(type);
   }
 
   renderDynamicFields(typeSelect.value);
@@ -380,6 +788,22 @@ export async function renderContracts(container, { isStale, onCleanup }) {
     const description = document.getElementById("contract-desc").value.trim();
     const basePreserved = isEditingInput.value === "true" && editingContract ? { ...editingContract } : {};
     const payload = { ...basePreserved, name, type, severity, description };
+    const formError = document.getElementById("contract-form-error");
+    let advancedPayload;
+    try {
+      advancedPayload = collectAdvancedFields(type);
+      if (formError) {
+        formError.textContent = "";
+        formError.style.display = "none";
+      }
+    } catch (validationErr) {
+      if (formError) {
+        formError.textContent = validationErr.message;
+        formError.style.display = "block";
+      }
+      showToast("Validation failed", validationErr.message, "err");
+      return;
+    }
 
     if (type === "custom" || type === "declarative") {
       const cap = document.getElementById("rule-custom-capability").value;
@@ -426,12 +850,8 @@ export async function renderContracts(container, { isStale, onCleanup }) {
       payload.allow_indirect = document.getElementById("rule-indirect")?.checked ?? false;
       payload.as_packages = document.getElementById("rule-as-packages")?.checked ?? true;
     } else if (type === "layers") {
-      payload.layers = (document.getElementById("rule-layers")?.value || "").split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
-      if (payload.layers.length === 0) payload.layers = ["domain", "data"];
-      const containers = (document.getElementById("rule-containers")?.value || "").split(",").map((s) => s.trim()).filter(Boolean);
-      if (containers.length) payload.containers = containers;
-      payload.closed = document.getElementById("rule-closed")?.checked || false;
-      payload.exhaustive = document.getElementById("rule-exhaustive")?.checked || false;
+      // Advanced collection owns layers/containers/closed/exhaustive so empty
+      // optional values are omitted and dimensions-only contracts stay clean.
     } else if (type === "independence") {
       payload.modules = (document.getElementById("rule-independent-mods")?.value || "").split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
     } else if (type === "protected") {
@@ -477,6 +897,11 @@ export async function renderContracts(container, { isStale, onCleanup }) {
         }
       }
     }
+
+    Object.entries(advancedPayload).forEach(([key, value]) => {
+      if (value === undefined) delete payload[key];
+      else payload[key] = value;
+    });
 
     try {
       if (isEditingInput.value === "true") {
