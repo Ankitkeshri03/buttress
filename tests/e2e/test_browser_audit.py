@@ -947,3 +947,146 @@ class TestBrowserAuditAndInteractionMatrix:
         assert "AdvancedLayersE2E" not in page.locator("#contracts-list").inner_text()
         assert page_errors == []
         context.close()
+
+    def test_15_contract_builder_type_switch_stale_optional_and_error_clearing(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        """Verify type switching, stale optional layer handling, full-width inputs, and error clearing."""
+        server, url, root = audit_project
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+        def read_contract(name: str) -> dict[str, object]:
+            try:
+                import tomllib
+            except ModuleNotFoundError:
+                import tomli as tomllib  # type: ignore[no-redef]
+
+            data = tomllib.loads((root / "buttress.toml").read_text(encoding="utf-8"))
+            return next(c for c in data["contracts"] if c["name"] == name)
+
+        # Seed a layers contract with dict-form dimensions, ignore settings, and a stale optional layer.
+        cfg_path = root / "buttress.toml"
+        original_toml = cfg_path.read_text(encoding="utf-8")
+        cfg_path.write_text(
+            original_toml
+            + """
+[[contracts]]
+name = "SwitchLayersTest"
+type = "layers"
+description = "Switch type regression contract"
+severity = "warning"
+layers = ["web", "services", "domain"]
+optional_layers = ["web", "ghost"]
+exhaustive = true
+exhaustive_ignores = ["legacy"]
+dimensions = { technical = ["web", ["services", "models"], "domain"] }
+ignore_imports = ["ecommerce.domain -> ecommerce.web"]
+unmatched_ignore_severity = "info"
+""",
+            encoding="utf-8",
+        )
+        server.project.scan(force=True)
+        try:
+            page.goto(f"{url}#contracts", wait_until="networkidle")
+            page.locator(".btn-edit-c[data-name='SwitchLayersTest']").click()
+            page.wait_for_selector("#new-contract-panel", state="visible")
+
+            # Verify full-width advanced textareas match container width.
+            widths = page.evaluate(
+                """() => ['rule-exhaustive-ignores', 'rule-ignore-imports'].map((id) => {
+                    const el = document.getElementById(id);
+                    return { id, ratio: el.getBoundingClientRect().width / el.parentElement.getBoundingClientRect().width };
+                })"""
+            )
+            for item in widths:
+                assert item["ratio"] >= 0.9, f"{item['id']} too narrow: {item}"
+
+            # Stale optional layer from disk is shown checked with notice and blocked on save.
+            assert page.locator(".optional-layer-option[value='ghost']").is_checked()
+            page.click("#btn-save-contract")
+            page.wait_for_selector("#contract-form-error", state="visible")
+            assert "ghost" in page.locator("#contract-form-error").inner_text()
+
+            # Closing and reopening New Contract clears stale error message.
+            page.click("#btn-cancel-new-contract")
+            page.wait_for_selector("#new-contract-panel", state="hidden")
+            page.click("#btn-toggle-new-contract")
+            page.wait_for_selector("#new-contract-panel", state="visible")
+            assert not page.locator("#contract-form-error").is_visible()
+            page.click("#btn-cancel-new-contract")
+
+            # Reopen edit: rename checked top-level and dimension optional layers; old names drop cleanly.
+            page.locator(".btn-edit-c[data-name='SwitchLayersTest']").click()
+            page.wait_for_selector("#new-contract-panel", state="visible")
+            assert not page.locator("#contract-form-error").is_visible()
+            page.fill("#rule-layers", "api\nservices\ndomain")
+            assert page.locator(".optional-layer-option[value='web']").count() == 0
+            assert page.locator(".optional-layer-option[value='ghost']").count() == 0
+            page.locator(".dimension-group").nth(0).locator(".dimension-layers").fill(
+                "web\n\nservices, models\n\ndomain"
+            )
+            page.locator(".dimension-group").nth(0).locator(".dimension-optional-layer-option[value='web']").check()
+            page.locator(".dimension-group").nth(0).locator(".dimension-layers").fill(
+                "api\nservices, models\ndomain"
+            )
+            assert (
+                page.locator(".dimension-group")
+                .nth(0)
+                .locator(".dimension-optional-layer-option[value='web']")
+                .count()
+                == 0
+            )
+
+            # Cancel leaves saved TOML untouched.
+            page.click("#btn-cancel-contract-bottom")
+            assert read_contract("SwitchLayersTest")["layers"] == ["web", "services", "domain"]
+            assert read_contract("SwitchLayersTest")["optional_layers"] == ["web", "ghost"]
+
+            # Reopen, switch layers -> public_interface -> forbidden (multiple type switches).
+            page.locator(".btn-edit-c[data-name='SwitchLayersTest']").click()
+            page.wait_for_selector("#new-contract-panel", state="visible")
+            page.select_option("#contract-type", "public_interface")
+            assert page.locator("#contract-advanced-fields").count() == 0
+            page.select_option("#contract-type", "forbidden")
+            assert page.locator("#rule-ignore-imports").input_value() == "ecommerce.domain -> ecommerce.web"
+            assert page.locator("#rule-unmatched-ignore-severity").input_value() == "info"
+            page.fill("#rule-sources", "ecommerce.domain")
+            page.fill("#rule-forbidden", "ecommerce.web")
+            # Blank separator line in ignore_imports is accepted.
+            page.fill(
+                "#rule-ignore-imports",
+                "\necommerce.domain -> ecommerce.web\n\necommerce.models -> ecommerce.web\n",
+            )
+            page.click("#btn-save-contract")
+            page.wait_for_selector("#new-contract-panel", state="hidden")
+
+            saved = read_contract("SwitchLayersTest")
+            assert saved["type"] == "forbidden"
+            assert saved["description"] == "Switch type regression contract"
+            assert saved["severity"] == "warning"
+            assert saved["source_modules"] == ["ecommerce.domain"]
+            assert saved["forbidden_modules"] == ["ecommerce.web"]
+            assert saved["ignore_imports"] == [
+                "ecommerce.domain -> ecommerce.web",
+                "ecommerce.models -> ecommerce.web",
+            ]
+            assert saved["unmatched_ignore_severity"] == "info"
+            for leaked in (
+                "layers",
+                "containers",
+                "closed",
+                "exhaustive",
+                "exhaustive_ignores",
+                "optional_layers",
+                "dimensions",
+            ):
+                assert leaked not in saved
+
+            assert page_errors == []
+        finally:
+            cfg_path.write_text(original_toml, encoding="utf-8")
+            server.project.scan(force=True)
+            context.close()
