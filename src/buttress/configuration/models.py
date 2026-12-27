@@ -161,12 +161,11 @@ class ProtectedContractConfig(BaseContractConfig):
     )
 
 
-class DimensionConfig(BaseModel):
-    """Configuration for an orthogonal architectural layer dimension."""
+class DimensionOptionsConfig(BaseModel):
+    """Per-dimension layer configuration when declared as a mapping value."""
 
     model_config = ConfigDict(extra="ignore")
 
-    name: str = Field(..., description="Name of the architectural dimension (e.g. 'technical', 'domain').")
     layers: list[Union[str, list[str]]] = Field(
         ...,
         description="Ordered list of architectural layers from top to bottom within this dimension.",
@@ -179,6 +178,12 @@ class DimensionConfig(BaseModel):
         default=False,
         description="Enforce strict closed layers: imports permitted only to immediately adjacent lower layer.",
     )
+
+
+class DimensionConfig(DimensionOptionsConfig):
+    """Configuration for an orthogonal architectural layer dimension."""
+
+    name: str = Field(..., description="Name of the architectural dimension (e.g. 'technical', 'domain').")
 
 
 class LayersContractConfig(BaseContractConfig):
@@ -209,7 +214,12 @@ class LayersContractConfig(BaseContractConfig):
         default=False,
         description="Enforce strict closed layers: imports permitted only to immediately adjacent lower layer.",
     )
-    dimensions: Optional[Union[dict[str, list[Union[str, list[str]]]], list[DimensionConfig]]] = Field(
+    dimensions: Optional[
+        Union[
+            dict[str, Union[list[Union[str, list[str]]], DimensionOptionsConfig]],
+            list[DimensionConfig],
+        ]
+    ] = Field(
         default=None,
         description="Multi-dimensional layer planes (e.g. horizontal layers and vertical slices).",
     )

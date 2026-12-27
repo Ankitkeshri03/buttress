@@ -8,9 +8,10 @@ Contracts may be declared as TOML array-of-tables (`[[contracts]]`) or grouped b
 
 Standard optional metadata fields shared across contracts:
 - `name` (string): Human-readable identifier displayed in findings, CLI output, and the Web UI.
-- `severity` (`"error" | "warning" | "info"`, default `"error"`): Determines violation severity and CI failure eligibility (`treat_warnings_as_errors`).
+- `severity` (`"error" | "warning" | "info" | "hint"`, default `"error"`): Determines violation severity and CI failure eligibility (`treat_warnings_as_errors`).
 - `description` (string): Architectural rationale surfaced in `buttress explain` and remediation impact panes.
-- `ignore_imports` (list of strings): Import edges exempted from this contract (`"source.mod -> target.mod"`). Unmatched exemptions are flagged during `buttress contracts audit`.
+- `ignore_imports` (list of strings): Import edges exempted from this contract (`"source.mod -> target.mod"` or a single module pattern). Unmatched exemptions are flagged during `buttress contracts audit`.
+- `unmatched_ignore_severity` (`"error" | "warning" | "info" | "hint"`, default `"warning"`): Severity for `ignore_imports` entries that match no import. The Web UI Contract Builder exposes both fields for `layers`, `forbidden`, `protected`, `independence`, `acyclic_siblings`, and declarative `custom` contracts.
 
 ---
 
@@ -60,7 +61,7 @@ severity = "error"
 Enforces unidirectional downward dependency flow across ordered architectural tiers. Modules in higher layers may import lower layers; lower layers cannot import higher layers or siblings (when `closed = true`).
 
 - **Required/Primary fields:** `layers` (ordered list top-to-bottom) or `dimensions` (list of multi-dimensional layer sets)
-- **Optional fields:** `containers` (list of package prefixes), `optional_layers` (list), `exhaustive` (bool), `closed` (bool), `ignore_imports`, `severity`
+- **Optional fields:** `containers` (list of package prefixes), `optional_layers` (list), `exhaustive` (bool), `exhaustive_ignores` (list), `closed` (bool), `ignore_imports`, `unmatched_ignore_severity`, `severity`
 
 ```toml
 [[contracts]]
@@ -81,6 +82,10 @@ optional_layers = ["web"]
 Notes on advanced `layers` options:
 - `closed = true`: Prevents skipping layers or circular/horizontal imports within constrained layer dictionaries unless exempted.
 - `exhaustive = true`: Flags subpackages inside `containers` that are missing from the declared `layers` list.
+- `optional_layers`: Layers allowed to be absent in one or more containers.
+- `exhaustive_ignores`: Exact module names, container-relative names, package prefixes, or glob patterns (`*`) exempted from exhaustive layer checks.
+- `dimensions`: Multi-dimensional layer planes, either as a mapping of dimension names to layer lists (or per-dimension option tables) or as a list of dimension tables with `name`, `layers`, and optional `containers`, `optional_layers`, `exhaustive`, `exhaustive_ignores`, and `closed`. A `dimensions`-only contract does not need top-level `layers`. Sibling layers that share a tier are nested lists, for example `layers = ["web", ["services", "workers"], "domain"]`.
+- The Web UI Contract Builder edits all of these under **Advanced / Multi-Dimensional**, preserves the existing mapping or list form of `dimensions`, omits cleared optional fields instead of writing empty arrays, and validates dimension names, layer counts, duplicates, and blank entries before saving.
 
 ### 2.4 `independence` (`IndependenceContract`)
 

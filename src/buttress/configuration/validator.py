@@ -20,6 +20,17 @@ if TYPE_CHECKING:
     from buttress.contracts.registry import ContractRegistry
 
 
+_IGNORE_IMPORT_CONTRACT_TYPES = frozenset({
+    ContractType.FORBIDDEN.value,
+    ContractType.PROTECTED.value,
+    ContractType.LAYERS.value,
+    ContractType.INDEPENDENCE.value,
+    ContractType.ACYCLIC_SIBLINGS.value,
+    ContractType.CUSTOM.value,
+    ContractType.DECLARATIVE.value,
+})
+
+
 def _validate_layer_sequence(
     name: str,
     layers: Any,
@@ -42,11 +53,71 @@ def _validate_layer_sequence(
                     f"{context_label} '{name}' contains invalid layer entry: {layer_name!r}",
                     resource=res_str,
                 )
-            flattened_layers.append(layer_name)
+            flattened_layers.append(layer_name.strip())
     if len(flattened_layers) != len(set(flattened_layers)):
         raise ConflictingConfigurationError(
             f"{context_label} '{name}' contains duplicate layer names: {flattened_layers}",
             resource=res_str,
+        )
+
+
+def _validate_string_list(
+    name: str,
+    value: Any,
+    field: str,
+    res_str: Optional[str],
+    *,
+    context_label: str = "Contract",
+) -> None:
+    """Validate an optional list-of-strings field for blanks and duplicates."""
+    if value is None:
+        return
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item.strip() for item in value
+    ):
+        raise ConflictingConfigurationError(
+            f"{context_label} '{name}' field '{field}' must be a list of non-empty strings.",
+            resource=res_str,
+            details={field: value},
+        )
+    normalized = [item.strip() for item in value]
+    if len(normalized) != len(set(normalized)):
+        raise ConflictingConfigurationError(
+            f"{context_label} '{name}' field '{field}' contains duplicate entries: {value}",
+            resource=res_str,
+            details={field: value},
+        )
+
+
+def _validate_ignore_imports(name: str, value: Any, res_str: Optional[str]) -> None:
+    """Validate ignore_imports entries against IgnoreRule syntax."""
+    _validate_string_list(name, value, "ignore_imports", res_str)
+    for entry in value or []:
+        parts = entry.split("->")
+        if len(parts) > 2 or any(not part.strip() or any(ch.isspace() for ch in part.strip()) for part in parts):
+            raise ConflictingConfigurationError(
+                f"Contract '{name}' has invalid ignore_imports entry: {entry!r}. "
+                "Use 'source -> target' or a single module pattern.",
+                resource=res_str,
+                details={"ignore_imports": value},
+            )
+
+
+def _validate_dimension_options(
+    name: str,
+    dimension: Any,
+    res_str: Optional[str],
+) -> None:
+    """Validate per-dimension optional list fields when present."""
+    if not isinstance(dimension, dict):
+        return
+    for field in ("containers", "optional_layers", "exhaustive_ignores"):
+        _validate_string_list(
+            name,
+            dimension.get(field),
+            field,
+            res_str,
+            context_label="Dimension",
         )
 
 
@@ -104,6 +175,17 @@ def validate_configuration_semantics(
                 resource=res_str,
             )
 
+        if c_type.lower() in _IGNORE_IMPORT_CONTRACT_TYPES:
+            _validate_ignore_imports(name, contract_dict.get("ignore_imports"), res_str)
+            unmatched_severity = contract_dict.get("unmatched_ignore_severity", "warning")
+            if unmatched_severity not in ("error", "warning", "info", "hint"):
+                raise ConflictingConfigurationError(
+                    f"Contract '{name}' has invalid 'unmatched_ignore_severity': "
+                    f"{unmatched_severity!r}.",
+                    resource=res_str,
+                    details={"unmatched_ignore_severity": unmatched_severity},
+                )
+
         # Validate required fields from contract metadata
         meta = registry.get_metadata(c_type)
         if meta and meta.required_fields:
@@ -116,6 +198,8 @@ def validate_configuration_semantics(
                     )
 
         if c_type == ContractType.LAYERS.value:
+            for field in ("containers", "optional_layers", "exhaustive_ignores"):
+                _validate_string_list(name, contract_dict.get(field), field, res_str)
             dimensions = contract_dict.get("dimensions")
             if dimensions is not None:
                 if isinstance(dimensions, dict):
@@ -124,27 +208,56 @@ def validate_configuration_semantics(
                             f"Multi-dimensional layers contract '{name}' must define at least 1 dimension.",
                             resource=res_str,
                         )
+                    seen_dict_dim_names: set[str] = set()
                     for dim_name, dim_data in dimensions.items():
+                        if not isinstance(dim_name, str) or not dim_name.strip():
+                            raise ConflictingConfigurationError(
+                                f"Multi-dimensional layers contract '{name}' contains an empty dimension name.",
+                                resource=res_str,
+                            )
+                        norm_dim_name = dim_name.strip()
+                        if norm_dim_name in seen_dict_dim_names:
+                            raise ConflictingConfigurationError(
+                                f"Multi-dimensional layers contract '{name}' contains duplicate dimension name: {norm_dim_name!r}.",
+                                resource=res_str,
+                            )
+                        seen_dict_dim_names.add(norm_dim_name)
                         d_layers = dim_data.get("layers", []) if isinstance(dim_data, dict) else dim_data
-                        _validate_layer_sequence(f"{name}:{dim_name}", d_layers, res_str, context_label="Dimension")
+                        _validate_layer_sequence(f"{name}:{norm_dim_name}", d_layers, res_str, context_label="Dimension")
+                        _validate_dimension_options(f"{name}:{norm_dim_name}", dim_data, res_str)
                 elif isinstance(dimensions, list):
                     if len(dimensions) < 1:
                         raise ConflictingConfigurationError(
                             f"Multi-dimensional layers contract '{name}' must define at least 1 dimension.",
                             resource=res_str,
                         )
+                    seen_dimension_names: set[str] = set()
                     for idx, dim_item in enumerate(dimensions):
-                        dim_name = dim_item.get("name", f"#{idx}") if isinstance(dim_item, dict) else getattr(dim_item, "name", f"#{idx}")
+                        raw_dim_name = dim_item.get("name") if isinstance(dim_item, dict) else getattr(dim_item, "name", None)
+                        if not isinstance(raw_dim_name, str) or not raw_dim_name.strip():
+                            raise ConflictingConfigurationError(
+                                f"Multi-dimensional layers contract '{name}' dimension #{idx + 1} requires a non-empty 'name' string.",
+                                resource=res_str,
+                            )
+                        dim_name = raw_dim_name.strip()
+                        if dim_name in seen_dimension_names:
+                            raise ConflictingConfigurationError(
+                                f"Multi-dimensional layers contract '{name}' contains duplicate dimension name: {dim_name!r}.",
+                                resource=res_str,
+                            )
+                        seen_dimension_names.add(dim_name)
                         d_layers = dim_item.get("layers", []) if isinstance(dim_item, dict) else getattr(dim_item, "layers", [])
                         _validate_layer_sequence(f"{name}:{dim_name}", d_layers, res_str, context_label="Dimension")
+                        _validate_dimension_options(f"{name}:{dim_name}", dim_item, res_str)
                 else:
                     raise ConflictingConfigurationError(
                         f"Layers contract '{name}' has invalid 'dimensions' structure.",
                         resource=res_str,
                     )
-            else:
-                layers = contract_dict.get("layers", [])
-                _validate_layer_sequence(name, layers, res_str)
+            if dimensions is not None and contract_dict.get("layers"):
+                _validate_layer_sequence(name, contract_dict["layers"], res_str)
+            if dimensions is None:
+                _validate_layer_sequence(name, contract_dict.get("layers", []), res_str)
 
         elif c_type == ContractType.INDEPENDENCE.value:
             modules = contract_dict.get("modules", [])
