@@ -155,3 +155,7 @@ WOCS contributors must follow the same [AI-Assisted Contribution Rules](#ai-assi
 - Use the official Buttress project forum on the Code Social Discord for WOCS questions and coordination.
 - Keep discussions public where practical.
 - Avoid unnecessary or duplicate issues and PRs.
+
+## Support Buttress
+
+If you find Buttress useful or enjoyed contributing, consider giving the [Buttress GitHub repository](https://github.com/v3ravani/buttress) a star — it helps others discover the project. Completely optional, and thank you for being part of the community!
