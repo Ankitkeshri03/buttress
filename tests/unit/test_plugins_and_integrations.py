@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from click.testing import CliRunner
 
 from buttress.cli.entrypoint import cli
@@ -100,12 +99,139 @@ def test_plugin_manager_load_from_invalid_string() -> None:
         pm.load_from_string("nonexistent.module:SomeContract")
 
 
+def _strip_comment_for_test(line: str) -> str:
+    in_single = False
+    in_double = False
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_single:
+            if ch == "'":
+                if i + 1 < len(line) and line[i + 1] == "'":
+                    i += 2
+                    continue
+                in_single = False
+        elif in_double:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                in_double = False
+        else:
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == "#" and (i == 0 or line[i - 1] in (" ", "\t")):
+                return line[:i].rstrip()
+        i += 1
+    assert not in_single and not in_double, f"Unclosed quote in YAML line: {line!r}"
+    return line.rstrip()
+
+
+def _parse_scalar_for_test(raw: str) -> object:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        inner = val[1:-1]
+        return inner.replace("''", "'") if val[0] == "'" else inner
+    if val == "true":
+        return True
+    if val == "false":
+        return False
+    if val.startswith("[") and val.endswith("]"):
+        items = [item.strip() for item in val[1:-1].split(",") if item.strip()]
+        return [str(_parse_scalar_for_test(item)) for item in items]
+    return val
+
+
+def _parse_pre_commit_repos_stdlib(content: str) -> list[dict[str, object]]:
+    """Strict stdlib fallback parser when PyYAML is not installed (e.g., newer libcst)."""
+    repos: list[dict[str, object]] = []
+    seen_repos_key = False
+    current_repo: dict[str, object] | None = None
+    current_hooks: list[dict[str, object]] | None = None
+    current_hook: dict[str, object] | None = None
+    repo_indent: int | None = None
+    hook_indent: int | None = None
+    in_hooks = False
+
+    for raw_line in content.splitlines():
+        assert "\t" not in raw_line[: len(raw_line) - len(raw_line.lstrip())], (
+            f"Tab indentation in YAML: {raw_line!r}"
+        )
+        clean = _strip_comment_for_test(raw_line)
+        stripped = clean.strip()
+        if not stripped:
+            continue
+        indent = len(clean) - len(clean.lstrip(" "))
+
+        if indent == 0 and stripped == "repos:":
+            assert not seen_repos_key, "Duplicate top-level 'repos:' key"
+            seen_repos_key = True
+            continue
+        assert seen_repos_key, f"Expected top-level 'repos:' before {raw_line!r}"
+
+        if stripped.startswith("- repo:") and (repo_indent is None or indent == repo_indent):
+            repo_indent = indent
+            current_repo = {
+                "repo": _parse_scalar_for_test(stripped.split(":", 1)[1]),
+            }
+            current_hooks = None
+            current_hook = None
+            hook_indent = None
+            in_hooks = False
+            repos.append(current_repo)
+            continue
+
+        assert current_repo is not None and repo_indent is not None, f"Unexpected line: {raw_line!r}"
+
+        if indent == repo_indent + 2 and ":" in stripped:
+            key, raw_val = stripped.split(":", 1)
+            key = key.strip()
+            if key == "hooks":
+                assert not raw_val.strip(), f"Expected block hooks list, got {raw_line!r}"
+                assert current_hooks is None, "Duplicate 'hooks:' key in repo"
+                current_hooks = []
+                current_repo["hooks"] = current_hooks
+                in_hooks = True
+                current_hook = None
+                continue
+            current_repo[key] = _parse_scalar_for_test(raw_val)
+            in_hooks = False
+            current_hook = None
+            continue
+
+        assert in_hooks and current_hooks is not None, f"Unexpected line outside hooks: {raw_line!r}"
+        if stripped.startswith("- ") and (hook_indent is None or indent == hook_indent):
+            hook_indent = indent
+            key, raw_val = stripped[2:].split(":", 1)
+            current_hook = {key.strip(): _parse_scalar_for_test(raw_val)}
+            current_hooks.append(current_hook)
+            continue
+
+        assert current_hook is not None and hook_indent is not None and indent == hook_indent + 2, (
+            f"Unexpected hook line: {raw_line!r}"
+        )
+        assert ":" in stripped, f"Expected mapping entry in hook: {raw_line!r}"
+        key, raw_val = stripped.split(":", 1)
+        current_hook[key.strip()] = _parse_scalar_for_test(raw_val)
+
+    assert seen_repos_key, "Missing top-level 'repos:' key"
+    return repos
+
+
 def _parse_pre_commit_repos(content: str) -> list[dict[str, object]]:
-    """Parse .pre-commit-config.yaml using PyYAML (installed via libcst) for strict validation."""
-    parsed = yaml.safe_load(content)
-    assert isinstance(parsed, dict)
-    repos = parsed.get("repos")
-    assert isinstance(repos, list)
+    """Parse .pre-commit-config.yaml via PyYAML when available, else strict stdlib fallback."""
+    try:
+        import yaml
+    except ImportError:
+        repos = _parse_pre_commit_repos_stdlib(content)
+    else:
+        parsed = yaml.safe_load(content)
+        assert isinstance(parsed, dict)
+        repos = parsed.get("repos")
+        assert isinstance(repos, list)
+
     for repo in repos:
         assert isinstance(repo, dict)
         assert "repo" in repo
