@@ -47,7 +47,7 @@ plan = project.evaluate_remediations(scope="project", include_stale_suppressions
 sarif_json = project.export_report(format="sarif")
 ```
 
-> **Configuration Mutations & Precedence:** `Project.update_settings()`, `Project.add_or_update_contract()`, and `Project.delete_contract()` persist changes only to the root configuration file (`buttress.toml` or `[tool.buttress]`) while validating and reloading the effective configuration across `includes`, the active `profile`, and environment overrides. `Project.add_or_update_contract()` checks transactionally under the configuration file lock and raises `ConfigurationError` before any disk write if the contract name (or `replace_name`) collides with a contract defined or overridden by the active `profile` (edit `[profiles.<name>]` directly instead). `Project.delete_contract()` returns `True` only when a contract entry is removed from the root configuration file; contracts defined solely in included files or `[profiles.<name>]` overlays return `False` without rewriting the root file.
+> **Configuration Mutations, Thread Safety & Precedence:** `Project` synchronizes configuration mutations, cached scan reads, and replaceable runtime services (`_contract_service`, `_remediation_service`, `scanner.cache_manager`) with `self._lock` (`RLock`), and `analyze_test_impact()` captures a deep-copied `ButtressConfig` snapshot before releasing the lock. Calling `scan(force=True)` reloads configuration from disk and refreshes `ContractService` / `RemediationService` when `plugins` change and resets `cache_manager` when `cache_dir` changes without unnecessary recreation when unchanged. `Project.update_settings()`, `Project.add_or_update_contract()`, and `Project.delete_contract()` persist changes only to the root configuration file (`buttress.toml` or `[tool.buttress]`) while validating and reloading the effective configuration across `includes`, the active `profile`, and environment overrides. `Project.add_or_update_contract()` checks transactionally under the configuration file lock and raises `ConfigurationError` before any disk write if the contract name (or `replace_name`) collides with a contract defined or overridden by the active `profile` (edit `[profiles.<name>]` directly instead). `Project.delete_contract()` returns `True` only when a contract entry is removed from the root configuration file; contracts defined solely in included files or `[profiles.<name>]` overlays return `False` without rewriting the root file.
 
 ### Functional Helpers Summary
 
@@ -72,7 +72,7 @@ The local server enforces loopback `Host` validation, loopback `Origin` CSRF val
 
 | Method & Endpoint | Query / Body | Response Payload Highlights |
 | --- | --- | --- |
-| `GET /api/v1/project` | None | `name`, `root`, `source_roots`, `project_packages`, `module_count`, `edge_count`, `config_path` |
+| `GET /api/v1/project` | None | `project_name`, `project_root`, `config_file`, `config_path`, `source_roots`, `packages`, `total_modules`, `total_edges`, `total_contracts`, `cycles_count`, `cache_enabled` |
 | `POST /api/v1/scan` | `?force=true|false` | Fresh scan summary (`files_scanned`, `cache_hits`, `cache_misses`, `modules_count`, `edges_count`, `duration_ms`) |
 | `GET /api/v1/graph` | `?package=&module=` | `nodes` (with `id`, `package`, `afferent`, `efferent`, `instability`, `in_cycle`), `edges`, `packages` |
 | `GET /api/v1/modules/{module_id}` | Path: dotted `module_id` | Coupling metrics, `file_path`, `direct_imports`, `direct_dependents`, `public_symbols` (`404` if unknown) |
@@ -83,11 +83,11 @@ The local server enforces loopback `Host` validation, loopback `Origin` CSRF val
 
 | Method & Endpoint | Query / Body | Description |
 | --- | --- | --- |
-| `GET /api/v1/contracts` | None | List all declared contracts (`name`, `type`, `description`, `severity`, type fields) |
-| `GET /api/v1/contracts/types` | None | Schema catalog (`contract_type`, `required_fields`, `optional_fields`, `is_builtin`) |
+| `GET /api/v1/contracts` | None | List all declared contracts (`contracts`, `count`, `config_file`, `config_path`; each contract contains `name`, `type`, `description`, `severity`, and type fields) |
+| `GET /api/v1/contracts/types` | None | Schema catalog (`contract_type`, `required_fields`, `optional_fields`, `is_builtin`; includes `exhaustive_ignores` and `unmatched_ignore_severity` on supported types) |
 | `GET /api/v1/contracts/audit` | None | Contract consistency audit (`conflicts`, `ineffective`, `stale_suppressions`, `evaluation_errors`, `healthy`) |
 | `GET /api/v1/contracts/{contract_name}` | Path: `contract_name` | Fetch one contract by exact name (`404` if absent) |
-| `POST /api/v1/contracts` | JSON contract body | Create/update contract and persist cleanly to `buttress.toml` (`201`) |
+| `POST /api/v1/contracts` | JSON contract body | Create/update contract and persist cleanly to the active configuration file (`buttress.toml` or `pyproject.toml` `[tool.buttress]`, `201`) |
 | `PUT /api/v1/contracts/{contract_name}` | JSON contract body | Update contract fields and validate schema/severity (`200` / `400`) |
 | `DELETE /api/v1/contracts/{contract_name}` | Path: `contract_name` | Remove root-defined contract (`200` or `404`; contracts defined only in `includes` or active profiles are not deleted) |
 | `POST /api/v1/check` | Optional `{ "apply_baseline": bool }` | Evaluate contracts and return `passed`, `active_count`, `suppressed_count`, `violations` |

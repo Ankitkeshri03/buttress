@@ -55,11 +55,12 @@ Buttress is built as a strictly layered modular Python system under `src/buttres
 ## 2. Subsystem Design Decisions
 
 ### Single Orchestration Path (`Project` Facade)
-`src/buttress/api/project.py` acts as the unified stateful coordinator for the CLI, SDK, and HTTP API. It caches the latest `DependencyGraph` in memory alongside `ButtressConfig`, coordinates `cache_dir` overrides, and prevents drift between terminal reports and browser views.
+`src/buttress/api/project.py` acts as the unified stateful coordinator for the CLI, SDK, and HTTP API. It guards configuration mutations, scan snapshots, and replaceable runtime services (`_contract_service`, `_remediation_service`, `scanner.cache_manager`) with `self._lock` (`threading.RLock`), refreshes services/cache when `scan(force=True)` reloads changed `plugins` or `cache_dir` values, and keeps terminal reports and browser views consistent.
 
 ### Concurrency & File Integrity
-- **Request Serialization:** `ButtressThreadingServer` wraps a multi-threaded HTTP server (`ThreadingHTTPServer`) with `self.api_lock` (`threading.RLock`), ensuring concurrent browser tabs or rapid UI actions never race on `buttress.toml` or `.buttress/` metadata.
-- **Cross-Platform File Locking:** `.buttress/remediation_history.json` updates acquire `locked_file_transaction` (`src/buttress/utils/file_lock.py`) before reading, mutating, and atomically writing JSON.
+- **Request Serialization:** `ButtressThreadingServer` wraps a multi-threaded HTTP server (`ThreadingHTTPServer`) with `self.api_lock` (`threading.RLock`), ensuring concurrent browser tabs or rapid UI actions never race on `buttress.toml`, `pyproject.toml`, or `.buttress/` metadata.
+- **Cross-Platform File Locking:** Persistent state updates (`buttress.toml`, `pyproject.toml`, `.buttress/remediation_history.json`) acquire re-entrant `locked_file_transaction()` (`src/buttress/utils/atomic_write.py`). Nested `update_toml_transaction()` calls on the same thread and canonical path reuse the active OS-level interprocess lock and thread-local TOML buffer so both inner and outer updates persist atomically without self-deadlocking.
+- **Cache Directory Isolation:** `AnalysisService.scan_project()` creates a fresh `CacheManager` whenever `context.cache_dir` changes (preserving active sessions on prior managers), and `CacheManager` targets each affected `SqliteCacheStore.db_path` during deferred corruption recovery so recovery on an old store never removes a newer directory's database or sidecar files.
 - **Atomic File Writes:** All writes to `buttress.toml`, `pyproject.toml`, `buttress.baseline.json`, and remediated source files stage contents in temporary files in the target directory and replace atomically (`atomic_write`).
 
 ### Zero-Build Embedded Frontend (`src/buttress/server/static/`)

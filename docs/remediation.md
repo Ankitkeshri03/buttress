@@ -35,7 +35,7 @@ Active Findings ---> Rule Matching (RemediationRuleRegistry)
 
 | Rule ID | Class | Applicability & Exact Behavior |
 | --- | --- | --- |
-| `remove_unused_forbidden_import` | `RemoveUnusedForbiddenImportRule` | Matches violating imports where CST symbol reference tracking confirms the imported alias/name is never referenced in runtime or annotation expressions cleanly removing dead imports. |
+| `remove_unused_forbidden_import` | `RemoveUnusedForbiddenImportRule` | Matches violating imports where AST/CST symbol reference tracking confirms the imported alias/name is never referenced in runtime or annotation expressions cleanly removing dead imports. Annotated assignment attribute/subscript targets (`mod.attr: T = v`, `mod[i]: T = v`) count as runtime references, while plain name rebindings (`mod: T = v`) do not. |
 | `wrap_type_checking_guard` | `WrapTypeCheckingGuardRule` | Matches imports referenced exclusively inside type annotations or quoted types, wrapping them cleanly under `if TYPE_CHECKING:` and injecting `from typing import TYPE_CHECKING` if absent. |
 | `replace_with_public_facade` | `ReplaceWithPublicFacadeRule` | Rewrites imports targeting private internal submodules to import directly from the module's public facade when a public export mapping exists. |
 | `module_policy_deprecation` | `ModulePolicyDeprecationRule` | Flags deprecated dependencies configured in `[[modules]]` / global `deprecated_dependencies` and suggests or applies migration replacements when structured guidance is supplied. |
