@@ -16,6 +16,7 @@ from rich.table import Table
 from buttress.application.context import ApplicationContext
 from buttress.configuration.discovery import find_config_file
 from buttress.configuration.loader import load_config, load_raw_toml
+from buttress.domain.exceptions import ConfigurationError
 
 console = Console()
 err_console = Console(stderr=True)
@@ -157,16 +158,36 @@ def mod_cmd(
         found = [False]
 
         def _modify_delete(raw: dict[str, Any]) -> None:
-            t_dict = raw.setdefault("tool", {}).setdefault("buttress", {}) if is_pyproject else raw
+            if is_pyproject:
+                tool_dict = raw.get("tool")
+                if tool_dict is None:
+                    return
+                if not isinstance(tool_dict, dict):
+                    raise ConfigurationError(
+                        f"[tool] in '{config_file}' must be a TOML table.",
+                        resource=str(config_file),
+                    )
+                if "buttress" not in tool_dict:
+                    return
+                t_dict = tool_dict["buttress"]
+                if not isinstance(t_dict, dict):
+                    raise ConfigurationError(
+                        f"[tool.buttress] in '{config_file}' must be a TOML table.",
+                        resource=str(config_file),
+                        remediation="Define [tool.buttress] as a TOML table instead of a scalar or array.",
+                    )
+            else:
+                t_dict = raw
+
             curr_mods = t_dict.get("modules", [])
             initial_len = len(curr_mods)
             new_mods = [m for m in curr_mods if m.get("path") != target_module]
             if len(new_mods) < initial_len:
                 found[0] = True
-            t_dict["modules"] = new_mods
+                t_dict["modules"] = new_mods
 
         from buttress.utils.atomic_write import update_toml_transaction
-        update_toml_transaction(config_file, _modify_delete)
+        update_toml_transaction(config_file, _modify_delete, skip_if_unchanged=True)
         if not found[0]:
             console.print(f"[yellow]Module boundary '{target_module}' was not found in configuration.[/yellow]")
             return
