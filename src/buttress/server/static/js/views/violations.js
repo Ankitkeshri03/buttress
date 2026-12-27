@@ -7,6 +7,20 @@ import { emptyStateHtml, escapeHtml, severityDotHtml, showToast } from "../core/
 
 const PAGE_SIZE = 12;
 
+function formatFindingPath(v) {
+  if (v.imported) return `${v.importer || "—"} \u2192 ${v.imported}`;
+  if (v.importer) return v.importer;
+  if (v.message && String(v.message).trim()) return String(v.message).trim();
+  return "No import chain";
+}
+
+function formatFindingLocation(v) {
+  const normFile = v.location?.file ? String(v.location.file).replace(/\\/g, "/") : "";
+  if (normFile) return `${normFile}${v.location?.line ? `:${v.location.line}` : ""}`;
+  if (String(v.id || "").startsWith("unmatched_ignore_")) return "Config rule";
+  return "No source location";
+}
+
 export async function renderViolations(container, { isStale }) {
   container.innerHTML = `
     <div class="page-header-bar">
@@ -103,7 +117,7 @@ export async function renderViolations(container, { isStale }) {
           <div class="kv-list">
             <div class="kv-row"><span class="kv-key">Importer</span><span class="kv-val mono">${escapeHtml(detail.importer || "—")}</span></div>
             <div class="kv-row"><span class="kv-key">Imported</span><span class="kv-val mono">${escapeHtml(detail.imported || "—")}</span></div>
-            <div class="kv-row"><span class="kv-key">Location</span><span class="kv-val mono">${escapeHtml(detail.location?.file ? String(detail.location.file).replace(/\\/g, "/") : "—")}${detail.location?.line ? `:${detail.location.line}` : ""}</span></div>
+            <div class="kv-row"><span class="kv-key">Location</span><span class="kv-val mono">${escapeHtml(formatFindingLocation(detail))}</span></div>
           </div>
 
           ${chain.length > 0
@@ -202,15 +216,14 @@ export async function renderViolations(container, { isStale }) {
           <tbody>
             ${pageRows
         .map((v) => {
-          const normFile = v.location?.file ? String(v.location.file).replace(/\\/g, "/") : "";
-          const loc = normFile ? `${normFile}${v.location.line ? `:${v.location.line}` : ""}` : "—";
-          const pathLabel = v.imported ? `${v.importer || "—"} \u2192 ${v.imported}` : (v.importer || "—");
+          const loc = formatFindingLocation(v);
+          const pathLabel = formatFindingPath(v);
           return `
                 <tr class="${v.id === selectedId ? "row-selected" : ""}" data-vid="${escapeHtml(v.id)}" style="cursor:pointer;">
                   <td>${severityDotHtml(v.severity)}</td>
                   <td class="mono text-strong" style="font-weight:500;">${escapeHtml(v.rule_name)}</td>
-                  <td class="mono text-secondary" style="font-size:11.5px;">${escapeHtml(pathLabel)}</td>
-                  <td class="mono text-muted" style="font-size:11.5px;">${escapeHtml(loc)}</td>
+                  <td class="mono text-secondary" style="font-size:11.5px; overflow-wrap:anywhere;">${escapeHtml(pathLabel)}</td>
+                  <td class="mono text-muted" style="font-size:11.5px; white-space:nowrap;">${escapeHtml(loc)}</td>
                 </tr>
               `;
         })

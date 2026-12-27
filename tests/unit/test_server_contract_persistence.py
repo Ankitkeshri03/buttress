@@ -503,3 +503,39 @@ class TestAdvancedLayersContractPersistence:
         # Optional missing layer and exhaustive-ignored package produce no findings.
         assert not any("optional_missing" in fid for fid in by_id)
         assert not any("unassigned_layer" in fid for fid in by_id)
+
+    def test_project_and_contracts_endpoints_report_active_config_file(
+        self, temp_project: Project, tmp_path: Path
+    ) -> None:
+        proj_res = _dispatch_contract(temp_project, "GET", "/api/v1/project")
+        assert proj_res.status_code == 200
+        proj_body = json.loads(proj_res.body)
+        assert proj_body["config_file"] == "buttress.toml"
+        assert Path(proj_body["config_path"]).name == "buttress.toml"
+
+        contracts_res = _dispatch_contract(temp_project, "GET", "/api/v1/contracts")
+        assert contracts_res.status_code == 200
+        contracts_body = json.loads(contracts_res.body)
+        assert contracts_body["config_file"] == "buttress.toml"
+        assert Path(contracts_body["config_path"]).name == "buttress.toml"
+
+        py_root = tmp_path / "pyproject_site"
+        py_pkg = py_root / "src" / "pkg"
+        py_pkg.mkdir(parents=True)
+        (py_pkg / "__init__.py").write_text("", encoding="utf-8")
+        py_cfg = py_root / "pyproject.toml"
+        py_cfg.write_text(
+            '[project]\nname = "demo"\nversion = "0.1.0"\n\n'
+            '[tool.buttress]\nsource_roots = ["src"]\nproject_packages = ["pkg"]\n',
+            encoding="utf-8",
+        )
+        py_project = Project.open(root=py_root, config=py_cfg)
+        py_proj_res = _dispatch_contract(py_project, "GET", "/api/v1/project")
+        assert py_proj_res.status_code == 200
+        assert json.loads(py_proj_res.body)["config_file"] == "pyproject.toml"
+
+        py_contracts_res = _dispatch_contract(py_project, "GET", "/api/v1/contracts")
+        assert py_contracts_res.status_code == 200
+        py_contracts_body = json.loads(py_contracts_res.body)
+        assert py_contracts_body["config_file"] == "pyproject.toml"
+        assert Path(py_contracts_body["config_path"]) == py_cfg.resolve()

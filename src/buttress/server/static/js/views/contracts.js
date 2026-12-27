@@ -526,7 +526,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
     <div class="page-header-bar">
       <div>
         <h1 class="page-title">Contracts &amp; Policies</h1>
-        <p class="page-subtitle">Enforced architectural boundaries, layer hierarchies, declarative rules, and plugins stored in buttress.toml.</p>
+        <p id="contracts-subtitle" class="page-subtitle">Enforced architectural boundaries, layer hierarchies, declarative rules, and plugins stored in buttress.toml.</p>
       </div>
       <div class="page-actions">
         <button id="btn-audit-contracts" class="btn btn-secondary btn-sm" type="button">Audit Rules</button>
@@ -612,6 +612,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
   let editingContract = null;
   let currentRenderedType = "";
   let sharedIgnoreDraft = {};
+  let configFileName = store.get().project?.config_file || "buttress.toml";
 
   const panel = document.getElementById("new-contract-panel");
   const typeSelect = document.getElementById("contract-type");
@@ -620,6 +621,18 @@ export async function renderContracts(container, { isStale, onCleanup }) {
   const editorTitle = document.getElementById("editor-title");
   const nameInput = document.getElementById("contract-name");
   const formError = document.getElementById("contract-form-error");
+  const saveBtn = document.getElementById("btn-save-contract");
+  const subtitleEl = document.getElementById("contracts-subtitle");
+
+  function setConfigFileName(name) {
+    const resolved = typeof name === "string" && name.trim() ? name.trim() : "buttress.toml";
+    configFileName = resolved;
+    if (saveBtn) saveBtn.textContent = `Save to ${resolved}`;
+    if (subtitleEl) {
+      subtitleEl.textContent = `Enforced architectural boundaries, layer hierarchies, declarative rules, and plugins stored in ${resolved}.`;
+    }
+  }
+  setConfigFileName(configFileName);
 
   function clearFormError() {
     if (!formError) return;
@@ -1047,7 +1060,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
         showToast("Contract updated", `Saved updates to ${name}.`, "pass");
       } else {
         await API.createContract(payload);
-        showToast("Contract created", `Persisted ${name} to buttress.toml.`, "pass");
+        showToast("Contract created", `Persisted ${name} to ${configFileName}.`, "pass");
       }
       store.invalidateCache(["contracts", "check", "project"]);
       closePanel();
@@ -1208,7 +1221,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
         const name = btn.getAttribute("data-name");
         const ok = await openConfirmModal({
           title: "Delete Contract",
-          bodyHtml: `Permanently delete architectural contract <code class="mono">${escapeHtml(name)}</code> from <code>buttress.toml</code>?`,
+          bodyHtml: `Permanently delete architectural contract <code class="mono">${escapeHtml(name)}</code> from <code>${escapeHtml(configFileName)}</code>?`,
           confirmLabel: "Delete Contract",
           dangerous: true,
         });
@@ -1228,6 +1241,7 @@ export async function renderContracts(container, { isStale, onCleanup }) {
   async function loadContracts() {
     const res = await store.ensureContracts(true);
     if (isStale()) return;
+    setConfigFileName(res.config_file || store.get().project?.config_file || "buttress.toml");
     loadedContracts = res.contracts || [];
     renderTable();
   }

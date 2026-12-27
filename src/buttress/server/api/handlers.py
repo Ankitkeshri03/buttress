@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 from buttress.api.project import Project
@@ -48,6 +49,10 @@ def _parse_remediation_scope(raw_scope: Any) -> str:
 def register_api_routes(router: Router, project: Project) -> None:
     """Register all API v1 endpoints onto router using provided Project context."""
 
+    def active_config_file() -> Path:
+        cfg_path = getattr(project, "config_path", None)
+        return Path(cfg_path) if cfg_path else (project.project_root / "buttress.toml")
+
     @router.get("/api/v1/project")
     def get_project(req: Request) -> Response:
         """Return project metadata, discovered packages, and high-level counts."""
@@ -68,10 +73,13 @@ def register_api_routes(router: Router, project: Project) -> None:
 
             # Check contracts count
             contracts = project.config.contracts or []
+            cfg_file = active_config_file()
 
             return json_response({
                 "project_name": project.name,
                 "project_root": str(project.project_root),
+                "config_file": cfg_file.name,
+                "config_path": str(cfg_file),
                 "source_roots": [str(sr) for sr in project.source_roots],
                 "packages": packages,
                 "total_modules": len(modules),
@@ -274,7 +282,13 @@ def register_api_routes(router: Router, project: Project) -> None:
                     if k not in entry:
                         entry[k] = v
                 data.append(entry)
-            return json_response({"contracts": data, "count": len(data)})
+            cfg_file = active_config_file()
+            return json_response({
+                "contracts": data,
+                "count": len(data),
+                "config_file": cfg_file.name,
+                "config_path": str(cfg_file),
+            })
         except Exception as exc:
             return error_response(f"Failed to fetch contracts: {exc}", status_code=500)
 
