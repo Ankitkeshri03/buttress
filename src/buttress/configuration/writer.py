@@ -25,10 +25,34 @@ _HEADER_RE = re.compile(r"^\s*(\[\[?[^\]]+\]?\]?)\s*(?:#.*)?$")
 _KEY_ASSIGN_RE = re.compile(r"^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$")
 
 
+def _format_toml_key(key: str) -> str:
+    """Format a TOML mapping key using tomli_w so special keys are properly quoted."""
+    return tomli_w.dumps({key: 0}).rsplit("=", 1)[0].strip()
+
+
+def _format_toml_inline_value(value: Any) -> str:
+    """Format a TOML value strictly inline (no table headers, single-line inline tables)."""
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        items = ", ".join(
+            f"{_format_toml_key(str(k))} = {_format_toml_inline_value(v)}"
+            for k, v in value.items()
+        )
+        return f"{{ {items} }}"
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return "[]"
+        items = ", ".join(_format_toml_inline_value(item) for item in value)
+        return f"[{items}]"
+    return tomli_w.dumps({"_k": value}).removeprefix("_k = ").strip()
+
+
 def _format_toml_assignment(key: str, value: Any) -> str:
     """Format a single key = value assignment as valid TOML."""
-    rendered = tomli_w.dumps({key: value}).rstrip("\n")
-    return rendered
+    if isinstance(value, dict):
+        return f"{_format_toml_key(key)} = {_format_toml_inline_value(value)}"
+    return tomli_w.dumps({key: value}).rstrip("\n")
 
 
 def _strip_inline_comment(line: str) -> str:
