@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from buttress.cli.entrypoint import cli
@@ -100,51 +101,16 @@ def test_plugin_manager_load_from_invalid_string() -> None:
 
 
 def _parse_pre_commit_repos(content: str) -> list[dict[str, object]]:
-    """Minimal dependency-free parser for block-style .pre-commit-config.yaml assertions."""
-    repos: list[dict[str, object]] = []
-    current_repo: dict[str, object] | None = None
-    current_hooks: list[dict[str, str]] | None = None
-    current_hook: dict[str, str] | None = None
-    repo_indent: int | None = None
-    hook_indent: int | None = None
-
-    for raw_line in content.splitlines():
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-        if stripped == "repos:":
-            continue
-        if stripped.startswith("- repo:"):
-            if repo_indent is None:
-                repo_indent = indent
-            if indent == repo_indent:
-                current_repo = {"repo": stripped.split(":", 1)[1].split("#", 1)[0].strip().strip("\"'")}
-                current_hooks = []
-                current_repo["hooks"] = current_hooks
-                current_hook = None
-                hook_indent = None
-                repos.append(current_repo)
-                continue
-        if current_repo is None or repo_indent is None:
-            continue
-        if stripped.startswith("rev:") and indent > repo_indent and current_hook is None:
-            current_repo["rev"] = stripped.split(":", 1)[1].split("#", 1)[0].strip().strip("\"'")
-            continue
-        if stripped == "hooks:" and indent > repo_indent:
-            continue
-        if stripped.startswith("- ") and current_hooks is not None:
-            if hook_indent is None:
-                hook_indent = indent
-            if indent == hook_indent:
-                key, val = stripped[2:].split(":", 1)
-                current_hook = {key.strip(): val.split("#", 1)[0].strip().strip("\"'")}
-                current_hooks.append(current_hook)
-                continue
-        if current_hook is not None and hook_indent is not None and indent > hook_indent and ":" in stripped:
-            key, val = stripped.split(":", 1)
-            current_hook[key.strip()] = val.split("#", 1)[0].strip().strip("\"'")
-
+    """Parse .pre-commit-config.yaml using PyYAML (installed via libcst) for strict validation."""
+    parsed = yaml.safe_load(content)
+    assert isinstance(parsed, dict)
+    repos = parsed.get("repos")
+    assert isinstance(repos, list)
+    for repo in repos:
+        assert isinstance(repo, dict)
+        assert "repo" in repo
+        assert isinstance(repo.get("hooks"), list)
+        assert repo["hooks"], f"Repo {repo['repo']!r} has an empty hooks list"
     return repos
 
 
@@ -164,7 +130,9 @@ def test_pre_commit_generate_config() -> None:
     assert len(hooks) == 1
     assert hooks[0]["id"] == "buttress"
     assert hooks[0]["entry"] == "buttress check"
-    assert hooks[0]["always_run"] == "true"
+    assert hooks[0]["always_run"] is True
+    assert hooks[0]["pass_filenames"] is False
+    assert hooks[0]["types_or"] == ["python", "pyi", "toml"]
 
 
 def test_pre_commit_install_in_empty_dir() -> None:
@@ -468,6 +436,93 @@ def test_pre_commit_force_rejects_unsupported_yaml_formats(config_content: str) 
         assert cfg.read_text(encoding="utf-8") == config_content
 
 
+def test_pre_commit_force_preserves_comments_in_duplicate_local_repo_block() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        cfg = tmp_path / ".pre-commit-config.yaml"
+        cfg.write_text(
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - id: buttress\n"
+            "        name: Primary Old\n"
+            "        entry: buttress check --primary\n"
+            "        language: system\n"
+            "\n"
+            "  # comment before duplicate repo block\n"
+            "  - repo: local # inline secondary repo comment\n"
+            "    # repo-level team note\n"
+            "    hooks: # inline hooks comment\n"
+            "      # comment before duplicate hook\n"
+            "      - id: buttress\n"
+            "        name: Secondary Duplicate\n"
+            "        entry: buttress check --secondary\n"
+            "        language: system\n"
+            "\n"
+            "  - repo: https://github.com/astral-sh/ruff-pre-commit\n"
+            "    rev: v0.5.0\n"
+            "    hooks:\n"
+            "      - id: ruff\n",
+            encoding="utf-8",
+        )
+
+        success, _ = install_pre_commit_hook(tmp_path, force=True)
+        assert success
+        updated = cfg.read_text(encoding="utf-8")
+
+        for comment in (
+            "# comment before duplicate repo block",
+            "# inline secondary repo comment",
+            "# repo-level team note",
+            "# inline hooks comment",
+            "# comment before duplicate hook",
+        ):
+            assert comment in updated
+
+        repos = _parse_pre_commit_repos(updated)
+        assert len(repos) == 2
+        assert repos[0]["repo"] == "local"
+        assert repos[0]["hooks"][0]["name"] == "Buttress Architecture Check"  # type: ignore[index]
+        assert repos[1] == {
+            "repo": "https://github.com/astral-sh/ruff-pre-commit",
+            "rev": "v0.5.0",
+            "hooks": [{"id": "ruff"}],
+        }
+
+        success_again, _ = install_pre_commit_hook(tmp_path, force=True)
+        assert success_again
+        assert cfg.read_text(encoding="utf-8") == updated
+
+
+def test_pre_commit_force_refuses_dropping_duplicate_repo_with_extra_keys() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        cfg = tmp_path / ".pre-commit-config.yaml"
+        original = (
+            "repos:\n"
+            "  - repo: local\n"
+            "    hooks:\n"
+            "      - id: buttress\n"
+            "        name: Primary\n"
+            "        entry: buttress check\n"
+            "        language: system\n"
+            "  - repo: local\n"
+            "    exclude: ^vendor/\n"
+            "    hooks:\n"
+            "      - id: buttress\n"
+            "        name: Secondary\n"
+            "        entry: buttress check --old\n"
+            "        language: system\n"
+        )
+        cfg.write_text(original, encoding="utf-8")
+
+        success, msg = install_pre_commit_hook(tmp_path, force=True)
+        assert not success
+        assert "Could not safely update" in msg
+        assert "additional configuration" in msg
+        assert cfg.read_text(encoding="utf-8") == original
+
+
 def test_pre_commit_comments_do_not_trigger_installed_check() -> None:
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
@@ -480,6 +535,9 @@ def test_pre_commit_comments_do_not_trigger_installed_check() -> None:
             "    hooks:\n"
             "      - id: docs-check\n"
             "        name: Check id: buttress docs\n"
+            "        description: |\n"
+            "          id: buttress\n"
+            "          entry: buttress check\n"
             "        entry: echo ok\n"
             "        language: system\n",
             encoding="utf-8",

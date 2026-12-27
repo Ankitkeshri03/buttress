@@ -44,37 +44,52 @@ _FLOW_ENTRY_RE = re.compile(
 )
 
 
-def _strip_yaml_comment(line: str) -> str:
-    """Strip an unquoted YAML inline comment from a single line."""
-    in_single = False
-    in_double = False
-    idx = 0
-    length = len(line)
+_BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*$")
 
-    while idx < length:
-        ch = line[idx]
-        if in_single:
+
+def _advance_quoted(text: str, idx: int) -> int | None:
+    """If `text[idx]` opens a YAML quoted string, return index past its closing quote."""
+    quote = text[idx]
+    if quote not in ("'", '"'):
+        return None
+    length = len(text)
+    pos = idx + 1
+    while pos < length:
+        ch = text[pos]
+        if quote == "'":
             if ch == "'":
-                if idx + 1 < length and line[idx + 1] == "'":
-                    idx += 2
+                if pos + 1 < length and text[pos + 1] == "'":
+                    pos += 2
                     continue
-                in_single = False
-        elif in_double:
+                return pos + 1
+        else:
             if ch == "\\":
-                idx += 2
+                pos += 2
                 continue
             if ch == '"':
-                in_double = False
-        else:
-            if ch == "'":
-                in_single = True
-            elif ch == '"':
-                in_double = True
-            elif ch == "#" and (idx == 0 or line[idx - 1] in (" ", "\t")):
-                return line[:idx].rstrip()
-        idx += 1
+                return pos + 1
+        pos += 1
+    return length
 
-    return line.rstrip()
+
+def _split_yaml_comment(line: str) -> tuple[str, str]:
+    """Split a YAML line into `(code_without_comment, comment_text_or_empty)`."""
+    idx = 0
+    length = len(line)
+    while idx < length:
+        next_idx = _advance_quoted(line, idx)
+        if next_idx is not None:
+            idx = next_idx
+            continue
+        if line[idx] == "#" and (idx == 0 or line[idx - 1] in (" ", "\t")):
+            return line[:idx].rstrip(), line[idx:].rstrip()
+        idx += 1
+    return line.rstrip(), ""
+
+
+def _strip_yaml_comment(line: str) -> str:
+    """Strip an unquoted YAML inline comment from a single line."""
+    return _split_yaml_comment(line)[0]
 
 
 def _unquote_yaml_scalar(raw: str) -> str:
@@ -100,37 +115,24 @@ def _parse_kv(line: str, *, allow_dash: bool = False) -> tuple[str, str] | None:
     if text.startswith(("{", "[")):
         return None
 
-    in_single = False
-    in_double = False
     idx = 0
     length = len(text)
-
     while idx < length:
-        ch = text[idx]
-        if in_single:
-            if ch == "'":
-                if idx + 1 < length and text[idx + 1] == "'":
-                    idx += 2
-                    continue
-                in_single = False
-        elif in_double:
-            if ch == "\\":
-                idx += 2
-                continue
-            if ch == '"':
-                in_double = False
-        else:
-            if ch == "'":
-                in_single = True
-            elif ch == '"':
-                in_double = True
-            elif ch == ":" and (idx + 1 == length or text[idx + 1] in (" ", "\t")):
-                key = _unquote_yaml_scalar(text[:idx])
-                raw_val = text[idx + 1 :].strip()
-                return key, raw_val
+        next_idx = _advance_quoted(text, idx)
+        if next_idx is not None:
+            idx = next_idx
+            continue
+        if text[idx] == ":" and (idx + 1 == length or text[idx + 1] in (" ", "\t")):
+            key = _unquote_yaml_scalar(text[:idx])
+            raw_val = text[idx + 1 :].strip()
+            return key, raw_val
         idx += 1
 
     return None
+
+
+def _is_block_scalar(raw_val: str) -> bool:
+    return bool(_BLOCK_SCALAR_RE.match(raw_val.strip()))
 
 
 def _is_buttress_id_value(raw_val: str) -> bool:
@@ -144,36 +146,19 @@ def _is_buttress_entry_value(raw_val: str) -> bool:
 
 def _update_flow_depth(text: str, depth: int) -> int:
     """Track unquoted YAML flow bracket/brace nesting depth across a line."""
-    in_single = False
-    in_double = False
     idx = 0
     length = len(text)
-
     while idx < length:
+        next_idx = _advance_quoted(text, idx)
+        if next_idx is not None:
+            idx = next_idx
+            continue
         ch = text[idx]
-        if in_single:
-            if ch == "'":
-                if idx + 1 < length and text[idx + 1] == "'":
-                    idx += 2
-                    continue
-                in_single = False
-        elif in_double:
-            if ch == "\\":
-                idx += 2
-                continue
-            if ch == '"':
-                in_double = False
-        else:
-            if ch == "'":
-                in_single = True
-            elif ch == '"':
-                in_double = True
-            elif ch in ("[", "{"):
-                depth += 1
-            elif ch in ("]", "}"):
-                depth = max(0, depth - 1)
+        if ch in ("[", "{"):
+            depth += 1
+        elif ch in ("]", "}"):
+            depth = max(0, depth - 1)
         idx += 1
-
     return depth
 
 
@@ -185,7 +170,13 @@ def _flow_segment_has_buttress_ref(text: str) -> bool:
 def _has_buttress_reference(content: str) -> bool:
     """Return True if YAML content contains an exact Buttress hook id or entry."""
     flow_depth = 0
+    block_scalar_indent: int | None = None
     for line in content.splitlines():
+        if block_scalar_indent is not None:
+            if not line.strip() or _indent_of(line) > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+
         clean = _strip_yaml_comment(line)
         stripped = clean.strip()
         if not stripped:
@@ -206,6 +197,9 @@ def _has_buttress_reference(content: str) -> bool:
         kv = _parse_kv(clean, allow_dash=True)
         if kv is not None:
             key, raw_val = kv
+            if _is_block_scalar(raw_val):
+                block_scalar_indent = _indent_of(line)
+                continue
             if key == "id" and _is_buttress_id_value(raw_val):
                 return True
             if key == "entry" and _is_buttress_entry_value(raw_val):
@@ -273,7 +267,17 @@ def _hook_item_status(hook_lines: list[str]) -> str:
             has_buttress_entry = True
 
     flow_depth = _update_flow_depth(first_kv[1], 0) if first_kv is not None else 0
+    block_scalar_indent: int | None = (
+        _indent_of(hook_lines[0])
+        if first_kv is not None and _is_block_scalar(first_kv[1])
+        else None
+    )
     for line in hook_lines[1:]:
+        if block_scalar_indent is not None:
+            if not line.strip() or _indent_of(line) > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+
         clean = _strip_yaml_comment(line)
         stripped = clean.strip()
         if not stripped:
@@ -293,6 +297,9 @@ def _hook_item_status(hook_lines: list[str]) -> str:
             kv = _parse_kv(clean)
             if kv is not None:
                 key, raw_val = kv
+                if _is_block_scalar(raw_val):
+                    block_scalar_indent = line_indent
+                    continue
                 if key == "id" and _is_buttress_id_value(raw_val):
                     has_buttress_id = True
                 elif key == "entry" and _is_buttress_entry_value(raw_val):
@@ -311,11 +318,12 @@ def _hook_item_status(hook_lines: list[str]) -> str:
     return "other"
 
 
-def _repo_item_header(repo_block: list[str]) -> tuple[str | None, int | None, str]:
-    """Return `(repo_value, hooks_line_index, hooks_raw_value)` for a `- repo:` block."""
+def _repo_item_header(repo_block: list[str]) -> tuple[str | None, int | None, str, bool]:
+    """Return `(repo_value, hooks_line_index, hooks_raw_value, has_extra_keys)` for a `- repo:` block."""
     repo_val: str | None = None
     hooks_idx: int | None = None
     hooks_raw = ""
+    has_extra_keys = False
     key_indent: int | None = None
 
     first_kv = _parse_kv(repo_block[0], allow_dash=True)
@@ -323,6 +331,8 @@ def _repo_item_header(repo_block: list[str]) -> tuple[str | None, int | None, st
         key_indent = _indent_of(repo_block[0]) + 2
         if first_kv[0] == "repo":
             repo_val = _unquote_yaml_scalar(first_kv[1])
+        elif first_kv[0] != "hooks":
+            has_extra_keys = True
 
     for k in range(1, len(repo_block)):
         clean = _strip_yaml_comment(repo_block[k])
@@ -342,8 +352,40 @@ def _repo_item_header(repo_block: list[str]) -> tuple[str | None, int | None, st
                 elif kv[0] == "hooks" and hooks_idx is None:
                     hooks_idx = k
                     hooks_raw = kv[1]
+                else:
+                    has_extra_keys = True
 
-    return repo_val, hooks_idx, hooks_raw
+    return repo_val, hooks_idx, hooks_raw, has_extra_keys
+
+
+def _extract_dropped_repo_comments(repo_block: list[str], repo_indent: int, hooks_idx: int) -> list[str]:
+    """Preserve user comments from a dropped duplicate `repo: local` block at `repo_indent`.
+
+    Placing preserved comments at `repo_indent` keeps the YAML valid and ensures subsequent
+    `force=True` runs exclude them from the preceding repo block (byte-for-byte idempotent).
+    """
+    prefix = " " * repo_indent
+    comments: list[str] = []
+    block_scalar_indent: int | None = None
+    for idx, line in enumerate(repo_block):
+        if block_scalar_indent is not None:
+            if not line.strip() or _indent_of(line) > block_scalar_indent:
+                continue
+            block_scalar_indent = None
+
+        clean, comment = _split_yaml_comment(line)
+        kv = _parse_kv(clean, allow_dash=(idx == 0))
+        if kv is not None and _is_block_scalar(kv[1]):
+            block_scalar_indent = _indent_of(line)
+            if comment:
+                comments.append(f"{prefix}{comment}")
+            continue
+
+        if not clean.strip() and comment:
+            comments.append(f"{prefix}{comment}")
+        elif idx in (0, hooks_idx) and comment:
+            comments.append(f"{prefix}{comment}")
+    return comments
 
 
 def _replace_buttress_hook(content: str) -> tuple[str, bool, str | None]:
@@ -357,11 +399,11 @@ def _replace_buttress_hook(content: str) -> tuple[str, bool, str | None]:
     replaced = False
     i = 0
 
-    # Refuse to rewrite inline/flow-style `repos: [...]` containing a Buttress reference.
+    # Refuse to rewrite inline/flow-style top-level `repos: [...]` containing a Buttress reference.
     for line in lines:
         clean = _strip_yaml_comment(line)
         kv = _parse_kv(clean)
-        if kv is not None and kv[0] == "repos" and kv[1].startswith("["):
+        if _indent_of(clean) == 0 and kv is not None and kv[0] == "repos" and kv[1].startswith("["):
             if _has_buttress_reference(content):
                 return (
                     content,
@@ -380,7 +422,7 @@ def _replace_buttress_hook(content: str) -> tuple[str, bool, str | None]:
         if is_repo_item:
             repo_end = _block_end(lines, i, indent)
             repo_block = lines[i:repo_end]
-            repo_val, hooks_idx, hooks_raw = _repo_item_header(repo_block)
+            repo_val, hooks_idx, hooks_raw, has_extra_keys = _repo_item_header(repo_block)
 
             if hooks_idx is not None:
                 if repo_val != "local":
@@ -440,7 +482,14 @@ def _replace_buttress_hook(content: str) -> tuple[str, bool, str | None]:
                 if has_buttress:
                     has_non_buttress = any(status == "other" for _, _, status, _ in hook_ranges)
                     if replaced and not has_non_buttress:
-                        # Drop a redundant secondary `repo: local` block containing only duplicate Buttress hooks.
+                        if has_extra_keys:
+                            return (
+                                content,
+                                False,
+                                "Secondary local repository block contains additional configuration that cannot be removed safely.",
+                            )
+                        # Drop the redundant secondary `repo: local` block while preserving any user comments inside it.
+                        out.extend(_extract_dropped_repo_comments(repo_block, indent, hooks_idx))
                         i = repo_end
                         continue
 
