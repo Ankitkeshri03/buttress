@@ -1090,3 +1090,113 @@ unmatched_ignore_severity = "info"
             cfg_path.write_text(original_toml, encoding="utf-8")
             server.project.scan(force=True)
             context.close()
+
+    def test_16_dynamic_save_button_label_and_unmatched_ignore_diagnostics(
+        self,
+        audit_project: tuple[ButtressServer, str, Path],
+        browser: Browser,
+        tmp_path: Path,
+    ) -> None:
+        """Verify dynamic config filename labels and meaningful unmatched-ignore table diagnostics."""
+        _, url, _ = audit_project
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+        # 1. buttress.toml project shows "Save to buttress.toml".
+        page.goto(f"{url}#contracts", wait_until="networkidle")
+        page.click("#btn-toggle-new-contract")
+        page.wait_for_selector("#new-contract-panel", state="visible")
+        assert page.locator("#btn-save-contract").inner_text().strip() == "Save to buttress.toml"
+        assert "buttress.toml" in page.locator("#contracts-subtitle").inner_text()
+        assert page_errors == []
+        context.close()
+
+        # 2. pyproject.toml project shows "Save to pyproject.toml" and renders unmatched-ignore details.
+        py_root = tmp_path / "pyproject_ui"
+        pkg = py_root / "src" / "pkg"
+        for rel, text in {
+            "__init__.py": "",
+            "web.py": "from pkg import domain\n",
+            "domain.py": "from pkg import web\n",
+        }.items():
+            fp = pkg / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(text, encoding="utf-8")
+
+        py_cfg = py_root / "pyproject.toml"
+        py_cfg.write_text(
+            '[project]\nname = "demo-ui"\nversion = "0.1.0"\n\n'
+            '[tool.buttress]\nsource_roots = ["src"]\nproject_packages = ["pkg"]\n\n'
+            '[[tool.buttress.contracts]]\n'
+            'name = "PkgForbidden"\n'
+            'type = "forbidden"\n'
+            'source_modules = ["pkg.domain"]\n'
+            'forbidden_modules = ["pkg.web"]\n'
+            'ignore_imports = ["pkg.nonexistent -> pkg.other"]\n'
+            'unmatched_ignore_severity = "hint"\n',
+            encoding="utf-8",
+        )
+
+        py_project = Project.open(root=py_root, config=py_cfg)
+        py_server = ButtressServer(py_project, host="127.0.0.1", port=0)
+        py_url = py_server.start_background()
+        py_ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+        py_page = py_ctx.new_page()
+        py_errors: list[str] = []
+        py_page.on("pageerror", lambda err: py_errors.append(str(err)))
+        try:
+            py_page.goto(f"{py_url}#contracts", wait_until="networkidle")
+            assert "pyproject.toml" in py_page.locator("#contracts-subtitle").inner_text()
+            py_page.locator(".btn-edit-c[data-name='PkgForbidden']").click()
+            py_page.wait_for_selector("#new-contract-panel", state="visible")
+            assert (
+                py_page.locator("#btn-save-contract").inner_text().strip()
+                == "Save to pyproject.toml"
+            )
+            py_page.fill("#contract-desc", "Saved to pyproject.toml via UI")
+            py_page.click("#btn-save-contract")
+            py_page.wait_for_selector("#new-contract-panel", state="hidden")
+            assert not (py_root / "buttress.toml").exists()
+
+            py_page.reload(wait_until="networkidle")
+            py_page.locator(".btn-edit-c[data-name='PkgForbidden']").click()
+            py_page.wait_for_selector("#new-contract-panel", state="visible")
+            assert (
+                py_page.locator("#contract-desc").input_value()
+                == "Saved to pyproject.toml via UI"
+            )
+            py_page.click("#btn-cancel-new-contract")
+
+            # Verify Violations table displays meaningful fallback for unmatched-ignore hints.
+            py_page.goto(f"{py_url}#violations", wait_until="networkidle")
+            py_page.wait_for_selector("#vio-table-wrap table", state="visible")
+            hint_row = py_page.locator("#vio-table-wrap tbody tr", has_text="Hint")
+            assert hint_row.count() == 1
+            hint_text = hint_row.inner_text()
+            assert (
+                "Configured ignore rule 'pkg.nonexistent -> pkg.other' did not match any imported dependencies."
+                in hint_text
+            )
+            assert "Config rule" in hint_text
+            assert ".py:" not in hint_text
+
+            # Normal violation with real location still renders path and file:line.
+            err_row = py_page.locator("#vio-table-wrap tbody tr", has_text="Error")
+            assert err_row.count() == 1
+            err_text = err_row.inner_text()
+            assert "pkg.domain" in err_text
+            assert "pkg.web" in err_text
+            assert "src/pkg/domain.py:1" in err_text
+
+            # Clicking the unmatched-ignore row shows Config rule in diagnostic detail panel.
+            hint_row.click()
+            py_page.wait_for_timeout(300)
+            detail_text = py_page.locator("#vio-detail-panel").inner_text()
+            assert "Config rule" in detail_text
+            assert "pkg.nonexistent -> pkg.other" in detail_text
+            assert py_errors == []
+        finally:
+            py_ctx.close()
+            py_server.stop()
