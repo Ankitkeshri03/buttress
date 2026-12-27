@@ -1,6 +1,6 @@
 # System Requirements and Environment Constraints
 
-This document details verified runtime versions, Python package dependencies, optional test extras, operating system guarantees, security boundaries, and scale benchmarks for Buttress `0.2.2`.
+This document details verified runtime versions, Python package dependencies, optional test extras, operating system guarantees, security boundaries, and scale benchmarks for Buttress `0.3.0`.
 
 ## 1. Runtime & Platform Requirements
 
