@@ -190,6 +190,7 @@ class ContractRegistry:
             "as_packages",
             "exceptions",
             "ignore_imports",
+            "unmatched_ignore_severity",
         )
         self.register(
             contract_type="custom",
